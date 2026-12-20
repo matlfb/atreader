@@ -5,7 +5,7 @@ Library), a Settings page and book sheets, fed by **atproto**: your [BookHive](h
 your follows' activity, your RSS subscriptions and standard.site documents.
 Designed for a Kindle Basic (600×800), also tested at 1072×1429.
 
-> Personal project, tested on a Kindle Basic 10th gen (jailbroken) with KOReader v2026.07.1.
+> **Version 0.1.** Personal project, tested on a Kindle Basic 10th gen (jailbroken) with KOReader v2026.07.1.
 > Provided as is, without warranty.
 
 ## Features
