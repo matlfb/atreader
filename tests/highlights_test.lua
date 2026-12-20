@@ -79,10 +79,12 @@ do
   check(dropped == nil, "il reste un surlignage publié : la collection reste")
   Settings.set("semble_sent", {})
   H.drop_empty_collection("Faites mieux !")
-  check(dropped and #dropped == 2 and dropped[1]:find("lnk1") and dropped[2]:find("col1"), "lien puis collection supprimés")
+  check(dropped and #dropped == 3 and dropped[1]:find("lnk1") and dropped[2]:find("col1") and dropped[3]:find("card/book", 1, true), "lien, collection puis carte du livre supprimés")
   check(Settings.get("semble_collections")["Faites mieux !"] == nil and next(Settings.get("semble_books")) == nil, "caches vidés")
   Settings.set("semble_collections", { ["X"] = { uri = "at://did:plc:x/network.cosmik.collection/old", reused = true } })
-  dropped = nil; H.drop_empty_collection("X"); check(dropped == nil, "une collection préexistante n'est jamais supprimée")
+  Settings.set("semble_books", { u = { uri = "at://did:plc:x/network.cosmik.card/oldcard", title = "X", reused = true } })
+  dropped = nil; H.drop_empty_collection("X"); check(dropped == nil, "collection et carte préexistantes ne sont jamais supprimées")
+  check(Settings.get("semble_books").u == nil and Settings.get("semble_collections").X == nil, "caches vidés sans rien supprimer")
 end
 -- format de la carte
 package.loaded["shelfui/sync"] = nil; local S = require("shelfui/sync")

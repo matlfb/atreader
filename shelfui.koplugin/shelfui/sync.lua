@@ -297,7 +297,8 @@ local function ensure_book(pds, sess, it, books, colls)
     end
     if not card then return nil end
     -- la carte du livre est rangée dans la collection du livre (créée si besoin, lien créé si absent)
-    local entry = { uri = card.uri, cid = card.cid, title = it.title }
+    -- reused : la carte existait déjà sur le compte avant le plugin (on ne la supprimera jamais)
+    local entry = { uri = card.uri, cid = card.cid, title = it.title, reused = (not fresh) or nil }
     local col = ensure_collection(pds, sess, it.title, colls)
     if col then
         local link = find_record(pds, sess, "network.cosmik.collectionLink", function(v)

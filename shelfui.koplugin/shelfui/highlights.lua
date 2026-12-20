@@ -97,8 +97,9 @@ function H.pending(ui)
 end
 
 -- Envoie les surlignages en attente. `notify(texte)` affiche un message court à l'écran.
--- Plus aucun surlignage publié pour ce livre : on supprime la collection que le plugin avait créée
--- (et son lien avec la carte du livre). Une collection préexistante n'est jamais touchée ; la carte du livre reste.
+-- Plus aucun surlignage publié pour ce livre : on supprime ce que le plugin avait créé pour lui, c'est-à-dire
+-- la collection, son lien avec la carte, et la carte du livre. Tout ce qui existait déjà sur le compte
+-- avant le plugin (collection ou carte) n'est jamais touché.
 function H.drop_empty_collection(title)
     local sent = Settings.get("semble_sent", {})
     for _, v in pairs(sent) do
@@ -107,28 +108,29 @@ function H.drop_empty_collection(title)
     local colls = Settings.get("semble_collections", {})
     local books = Settings.get("semble_books", {})
     local col = colls[title]
-    if not col or col.reused then return end
-    local uris, book_url_key = { col.uri }, nil
+    local uris, book_url_key, book = {}, nil, nil
     for url, b in pairs(books) do
-        if b.title == title then
-            book_url_key = url
-            if b.link then table.insert(uris, 1, b.link) end
-        end
+        if b.title == title then book_url_key, book = url, b end
     end
     if not book_url_key then   -- entrée créée par une ancienne version (sans titre) : on la retrouve par l'adresse du livre
         local u = book_url(title)
-        if u and books[u] then book_url_key = u end
+        if u and books[u] then book_url_key, book = u, books[u] end
     end
-    local done = require("shelfui/sync").delete_cards(Settings.get("handle"), Settings.get("app_password"), uris)
+    if book and book.link then uris[#uris + 1] = book.link end
+    if col and not col.reused then uris[#uris + 1] = col.uri end
+    if book and not book.reused and book.uri then uris[#uris + 1] = book.uri end
+    local done = {}
+    if #uris > 0 then
+        done = require("shelfui/sync").delete_cards(Settings.get("handle"), Settings.get("app_password"), uris)
+    end
     local ok = {}
     for _, u in ipairs(done) do ok[u] = true end
-    if ok[col.uri] then
-        colls[title] = nil
-        if book_url_key then books[book_url_key] = nil end  -- sera relié à une nouvelle collection au prochain surlignage
-        Settings.set("semble_collections", colls)
-        Settings.set("semble_books", books)
-        H.log("collection supprimée : " .. title)
-    end
+    -- caches vidés : au prochain surlignage, carte du livre et collection seront recréées
+    if col and (col.reused or ok[col.uri]) then colls[title] = nil end
+    if book_url_key and (book.reused or not book.uri or ok[book.uri]) then books[book_url_key] = nil end
+    Settings.set("semble_collections", colls)
+    Settings.set("semble_books", books)
+    H.log("carte et collection supprimées : " .. title)
 end
 
 -- Surlignages retirés dans KOReader : on supprime en silence leurs cartes. Appelé seulement après un

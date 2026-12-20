@@ -35,7 +35,8 @@ Wi-Fi on). A note added or edited afterwards updates the same card. Only highlig
 It reuses the app password you entered under "Connection".
 Each book gets a Semble "page" card (its BookHive page) filed in a collection named after the book; highlights are
 attached to that card as notes. Deleting or adjusting a highlight removes its note, and when the last highlight of a
-book is gone, the collection the plugin created is removed too (a pre-existing collection is never touched).
+book is gone, the book card and the collection the plugin created are removed too (anything that already existed
+on your account is never touched).
 
 ## Publish your highlights from a computer (optional, writes to your account)
 `mac/annotations.py` reads the highlights KOReader stored on the plugged-in device and publishes them as
