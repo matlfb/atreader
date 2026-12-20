@@ -94,15 +94,28 @@ function ShelfUI:_gotoArticle(step)
 end
 
 -- Un surlignage ou une note vient d'être créé : on laisse 8 s pour ajouter une note, puis on publie sur Semble.
-function ShelfUI:onAnnotationsModified()
+function ShelfUI:onAnnotationsModified(items)
     if self:_isArticle() or not self.ui.document then return end
     local H = require("shelfui/highlights")
+    H.log("événement AnnotationsModified reçu")
+    -- suppression d'un surlignage ou d'une note (index négatif) : on retirera aussi la carte, sans message
+    if type(items) == "table" and ((items.index_modified or 0) < 0 or items.nb_highlights_added == -1) then
+        self._check_removed = true
+    end
     if not H.enabled() then return end
     if self._flush_task then UIManager:unschedule(self._flush_task) end
     self._flush_task = function()
         self._flush_task = nil
         local Notification = require("ui/widget/notification")
-        pcall(H.flush, self.ui, function(text) UIManager:show(Notification:new{ text = text }) end)
+        -- surlignage supprimé OU modifié (texte ajusté) : l'ancienne carte est retirée en silence
+        local removal = self._check_removed
+        self._check_removed = nil
+        pcall(H.prune, self.ui, removal)
+        local ok, err = pcall(H.flush, self.ui, function(text) UIManager:show(Notification:new{ text = text }) end)
+        if not ok then
+            H.log("ERREUR : " .. tostring(err))
+            UIManager:show(Notification:new{ text = "Semble : " .. tostring(err):sub(1, 80) })
+        end
     end
     UIManager:scheduleIn(8, self._flush_task)
 end

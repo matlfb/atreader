@@ -230,7 +230,95 @@ end
 
 -- Ouvre une session avec le mot de passe d'application, puis publie les cartes données.
 -- Renvoie le nombre de cartes publiées et, en cas d'échec, un message d'erreur.
-function Sync.publish_cards(handle, password, items, on_done)
+-- Retrouve un enregistrement du PDS parmi une collection, via un test sur sa valeur.
+local function find_record(pds, sess, collection, match)
+    local H = { Authorization = "Bearer " .. sess.accessJwt }
+    local cursor
+    repeat
+        local url = pds .. "/xrpc/com.atproto.repo.listRecords?repo=" .. urlencode(sess.did)
+            .. "&collection=" .. collection .. "&limit=100" .. (cursor and ("&cursor=" .. urlencode(cursor)) or "")
+        local res, c = Sync.http(url, { headers = H })
+        if not res or c ~= 200 then return nil end
+        local d = json().decode(res)
+        for _, r in ipairs(d.records or {}) do
+            if r.value and match(r.value) then return { uri = r.uri, cid = r.cid } end
+        end
+        cursor = d.cursor
+    until not cursor
+end
+
+local function create_record(pds, sess, collection, record)
+    local res, c = Sync.http(pds .. "/xrpc/com.atproto.repo.createRecord", {
+        method = "POST",
+        headers = { ["Content-Type"] = "application/json", Authorization = "Bearer " .. sess.accessJwt },
+        body = json().encode({ repo = sess.did, collection = collection, record = record }),
+    })
+    if not res or c ~= 200 then return nil, c end
+    local ok, d = pcall(json().decode, res)
+    if ok and type(d) == "table" and d.uri then return { uri = d.uri, cid = d.cid } end
+end
+
+-- Collection Semble au nom du livre (créée une fois). colls = cache { [titre] = {uri, cid} }.
+local function ensure_collection(pds, sess, title, colls)
+    if colls[title] then return colls[title] end
+    local found = find_record(pds, sess, "network.cosmik.collection", function(v) return v.name == title end)
+    local existing = found ~= nil
+    if not found then
+        local now = os.date("!%Y-%m-%dT%H:%M:%S.000Z")
+        found = create_record(pds, sess, "network.cosmik.collection", {
+            ["$type"] = "network.cosmik.collection", name = title:sub(1, 100), accessType = "CLOSED",
+            collaborators = {}, createdAt = now, updatedAt = now })
+    end
+    if found then
+        -- une collection déjà présente sur le compte n'est pas la nôtre : on ne la supprimera jamais
+        if existing then found.reused = true end
+        colls[title] = found
+    end
+    return found
+end
+
+-- Carte « page » du livre (fiche BookHive), rangée dans la collection du livre. Les surlignages y sont
+-- attachés comme notes (parentCard), comme Semble le fait pour une note sur une page web.
+-- books = cache { [url] = {uri, cid} }.
+local function ensure_book(pds, sess, it, books, colls)
+    if books[it.url] then return books[it.url] end
+    local card = find_record(pds, sess, "network.cosmik.card", function(v)
+        return v.type == "URL" and v.content and v.content.url == it.url
+    end)
+    local fresh = not card
+    if fresh then
+        local now = os.date("!%Y-%m-%dT%H:%M:%S.000Z")
+        local meta = { ["$type"] = "network.cosmik.card#urlMetadata", type = "book", title = it.title,
+                       siteName = "BookHive", retrievedAt = now }
+        if it.author and it.author ~= "" then meta.author = it.author end
+        card = create_record(pds, sess, "network.cosmik.card", {
+            ["$type"] = "network.cosmik.card", type = "URL", createdAt = now,
+            content = { ["$type"] = "network.cosmik.card#urlContent", url = it.url, metadata = meta } })
+    end
+    if not card then return nil end
+    -- la carte du livre est rangée dans la collection du livre (créée si besoin, lien créé si absent)
+    local entry = { uri = card.uri, cid = card.cid, title = it.title }
+    local col = ensure_collection(pds, sess, it.title, colls)
+    if col then
+        local link = find_record(pds, sess, "network.cosmik.collectionLink", function(v)
+            return v.collection and v.collection.uri == col.uri and v.card and v.card.uri == card.uri
+        end)
+        if not link then
+            local now = os.date("!%Y-%m-%dT%H:%M:%S.000Z")
+            link = create_record(pds, sess, "network.cosmik.collectionLink", {
+                ["$type"] = "network.cosmik.collectionLink", collection = { uri = col.uri, cid = col.cid }, card = card,
+                addedBy = sess.did, addedAt = now, createdAt = now })
+        end
+        entry.link = link and link.uri or nil
+    end
+    books[it.url] = entry
+    return entry
+end
+
+-- colls / books : caches modifiés ici, à enregistrer par l'appelant.
+-- on_done(it, uri, rattaché) est appelé après chaque carte publiée ou mise à jour.
+function Sync.publish_cards(handle, password, items, on_done, colls, books)
+    colls, books = colls or {}, books or {}
     local ok, err = pcall(function()
         handle = tostring(handle):gsub("^@", "")
         local did = Sync.resolve(handle)
@@ -243,9 +331,15 @@ function Sync.publish_cards(handle, password, items, on_done)
         local sess = json().decode(body)
         for _, it in ipairs(items) do
             local rec = Sync.card_record(it)
+            local parent
+            if it.url then
+                local okb, p = pcall(ensure_book, pds, sess, it, books, colls)
+                if okb then parent = p end
+            end
+            if parent then rec.parentCard = parent end
             local endpoint, payload = "createRecord", { repo = sess.did, collection = "network.cosmik.card", record = rec }
             if it.update_uri then
-                -- note ajoutée après coup : on met à jour la carte déjà publiée
+                -- note ajoutée après coup, ou rattachement à la carte du livre : on met à jour la carte publiée
                 endpoint = "putRecord"
                 payload.rkey = it.update_uri:match("([^/]+)$")
             end
@@ -256,10 +350,42 @@ function Sync.publish_cards(handle, password, items, on_done)
             })
             if not res or c ~= 200 then error("publication refusée (" .. tostring(c) .. ")", 0) end
             local okd, d = pcall(json().decode, res)
-            if on_done then on_done(it, okd and type(d) == "table" and d.uri or nil) end
+            if not okd or type(d) ~= "table" then d = {} end
+            if on_done then on_done(it, d.uri, parent ~= nil) end
         end
     end)
     return ok, (not ok) and tostring(err) or nil
+end
+
+-- Supprime des cartes déjà publiées (surlignage retiré dans KOReader). uris = liste d'at:// de cartes.
+-- Renvoie la liste des adresses effectivement supprimées (ou déjà absentes).
+function Sync.delete_cards(handle, password, uris)
+    local done = {}
+    local ok, err = pcall(function()
+        handle = tostring(handle):gsub("^@", "")
+        local did = Sync.resolve(handle)
+        local pds = Sync.pds_of(did)
+        local body, code = Sync.http(pds .. "/xrpc/com.atproto.server.createSession", {
+            method = "POST", headers = { ["Content-Type"] = "application/json" },
+            body = json().encode({ identifier = handle, password = password }),
+        })
+        if not body or code ~= 200 then error("connexion refusée (" .. tostring(code) .. ")", 0) end
+        local sess = json().decode(body)
+        for _, uri in ipairs(uris) do
+            local repo, coll, rkey = uri:match("^at://([^/]+)/([^/]+)/([^/]+)$")
+            -- garde-fou : uniquement nos propres cartes Semble
+            if repo == sess.did and rkey and (coll == "network.cosmik.card" or coll == "network.cosmik.collectionLink"
+                    or coll == "network.cosmik.collection") then
+                local res, c = Sync.http(pds .. "/xrpc/com.atproto.repo.deleteRecord", {
+                    method = "POST",
+                    headers = { ["Content-Type"] = "application/json", Authorization = "Bearer " .. sess.accessJwt },
+                    body = json().encode({ repo = sess.did, collection = coll, rkey = rkey }),
+                })
+                if res and (c == 200 or c == 400) then done[#done + 1] = uri end  -- 400 : déjà supprimée
+            end
+        end
+    end)
+    return done, (not ok) and tostring(err) or nil
 end
 
 -- Fiche d'un livre ------------------------------------------------------------

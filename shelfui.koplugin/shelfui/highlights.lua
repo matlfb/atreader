@@ -6,6 +6,17 @@ local Settings = require("shelfui/settings")
 
 local H = {}
 
+-- Journal court (koreader/shelfui/highlights.log) : sert à comprendre pourquoi une publication n'a pas eu lieu.
+function H.log(msg)
+    local ok, Data = pcall(require, "shelfui/data")
+    if not (ok and Data.cache_dir) then return end
+    local fh = io.open(Data.cache_dir .. "/highlights.log", "a")
+    if fh then
+        fh:write(os.date("%Y-%m-%d %H:%M:%S"), "  ", tostring(msg), "\n")
+        fh:close()
+    end
+end
+
 local function norm(s)
     return (tostring(s or ""):lower():gsub("[^%w]+", " "):gsub("^%s+", ""):gsub("%s+$", ""))
 end
@@ -69,12 +80,16 @@ function H.pending(ui)
                 url = url or book_url(title) or false
                 it.url = url or nil
                 out[#out + 1] = it
-            elseif type(prev) == "table" and prev.uri and has_note and note ~= (prev.note or "") then
-                -- note ajoutée ou modifiée après la publication : on met à jour la même carte
+            elseif type(prev) == "table" and prev.uri then
                 url = url or book_url(title) or false
-                it.url = url or nil
-                it.update_uri = prev.uri
-                out[#out + 1] = it
+                local changed = has_note and note ~= (prev.note or "")
+                local detached = url and not prev.attached   -- carte publiée avant le rattachement au livre
+                if changed or detached then
+                    -- note ajoutée/modifiée, ou rattachement à la carte du livre : on met à jour la même carte
+                    it.url = url or nil
+                    it.update_uri = prev.uri
+                    out[#out + 1] = it
+                end
             end
         end
     end
@@ -82,20 +97,102 @@ function H.pending(ui)
 end
 
 -- Envoie les surlignages en attente. `notify(texte)` affiche un message court à l'écran.
-function H.flush(ui, notify)
+-- Plus aucun surlignage publié pour ce livre : on supprime la collection que le plugin avait créée
+-- (et son lien avec la carte du livre). Une collection préexistante n'est jamais touchée ; la carte du livre reste.
+function H.drop_empty_collection(title)
+    local sent = Settings.get("semble_sent", {})
+    for _, v in pairs(sent) do
+        if type(v) == "table" and v.book == title then return end
+    end
+    local colls = Settings.get("semble_collections", {})
+    local books = Settings.get("semble_books", {})
+    local col = colls[title]
+    if not col or col.reused then return end
+    local uris, book_url_key = { col.uri }, nil
+    for url, b in pairs(books) do
+        if b.title == title then
+            book_url_key = url
+            if b.link then table.insert(uris, 1, b.link) end
+        end
+    end
+    if not book_url_key then   -- entrée créée par une ancienne version (sans titre) : on la retrouve par l'adresse du livre
+        local u = book_url(title)
+        if u and books[u] then book_url_key = u end
+    end
+    local done = require("shelfui/sync").delete_cards(Settings.get("handle"), Settings.get("app_password"), uris)
+    local ok = {}
+    for _, u in ipairs(done) do ok[u] = true end
+    if ok[col.uri] then
+        colls[title] = nil
+        if book_url_key then books[book_url_key] = nil end  -- sera relié à une nouvelle collection au prochain surlignage
+        Settings.set("semble_collections", colls)
+        Settings.set("semble_books", books)
+        H.log("collection supprimée : " .. title)
+    end
+end
+
+-- Surlignages retirés dans KOReader : on supprime en silence leurs cartes. Appelé seulement après un
+-- événement de suppression (jamais au simple chargement d'un livre, où la liste peut être vide).
+function H.prune(ui, removal)
     if not H.enabled() then return end
-    local ok_n, NetworkMgr = pcall(require, "ui/network/manager")
-    if ok_n and NetworkMgr and NetworkMgr.isOnline and not NetworkMgr:isOnline() then return end
+    local doc = ui and ui.document
+    local anns = ui and ui.annotation and ui.annotation.annotations
+    if not (doc and anns) then return end
+    -- liste vide : on ne supprime que si c'est la suite d'un vrai geste de suppression (jamais au chargement)
+    if #anns == 0 and not removal then return end
+    local props = (ui.doc_settings and ui.doc_settings:readSetting("doc_props")) or {}
+    local title = props.title or (doc.file or ""):match("([^/]+)%.%w+$") or "?"
+    local present = {}
+    for _, a in ipairs(anns) do
+        present[key({ title = title, datetime = a.datetime, quote = tostring(a.text or ""):gsub("^%s+", ""):gsub("%s+$", "") })] = true
+    end
+    local sent = Settings.get("semble_sent", {})
+    local gone, uris = {}, {}
+    for k, v in pairs(sent) do
+        if type(v) == "table" and v.uri and v.book == title and not present[k] then
+            gone[#gone + 1] = k
+            uris[#uris + 1] = v.uri
+        end
+    end
+    if #uris == 0 then return end
+    local done = require("shelfui/sync").delete_cards(Settings.get("handle"), Settings.get("app_password"), uris)
+    local ok_uri = {}
+    for _, u in ipairs(done) do ok_uri[u] = true end
+    for _, k in ipairs(gone) do
+        if ok_uri[sent[k].uri] then sent[k] = nil end
+    end
+    Settings.set("semble_sent", sent)
+    H.log("supprimé : " .. #done .. " carte(s) sur " .. #uris)
+    H.drop_empty_collection(title)
+end
+
+function H.flush(ui, notify)
+    if not H.enabled() then
+        H.log("flush ignoré : réglage coupé ou compte non connecté (publish=" .. tostring(Settings.get("semble_publish", false))
+            .. " connected=" .. tostring(Settings.get("connected", false))
+            .. " mdp=" .. tostring((Settings.get("app_password") or "") ~= "")
+            .. " handle=" .. tostring((Settings.get("handle") or "") ~= "") .. ")")
+        return
+    end
+    -- pas de test « en ligne » préalable : sur Kindle il peut répondre non alors que le Wi-Fi marche ;
+    -- on tente l'envoi et on affiche l'erreur s'il échoue.
     local items = H.pending(ui)
+    local n_anns = ui and ui.annotation and ui.annotation.annotations and #ui.annotation.annotations or 0
+    H.log("flush : " .. #items .. " à publier sur " .. n_anns .. " annotation(s), since=" .. tostring(Settings.get("semble_since")))
     if #items == 0 then return end
     local Sync = require("shelfui/sync")
     local sent = Settings.get("semble_sent", {})
     local n, updated = 0, 0
-    local ok, err = Sync.publish_cards(Settings.get("handle"), Settings.get("app_password"), items, function(it, uri)
-        sent[key(it)] = { uri = it.update_uri or uri, note = it.note or "" }
+    local colls = Settings.get("semble_collections", {})
+    local books = Settings.get("semble_books", {})
+    local ok, err = Sync.publish_cards(Settings.get("handle"), Settings.get("app_password"), items, function(it, uri, attached)
+        sent[key(it)] = { uri = it.update_uri or uri, note = it.note or "", book = it.title, attached = attached }
         if it.update_uri then updated = updated + 1 else n = n + 1 end
-    end)
+    end, colls, books)
+    Settings.set("semble_collections", colls)
+    Settings.set("semble_books", books)
     Settings.set("semble_sent", sent)
+    H.log(ok and ("publié : " .. n .. " créée(s), " .. updated .. " mise(s) à jour") or ("ÉCHEC : " .. tostring(err)))
     if notify then
         if ok then
             if n == 0 and updated > 0 then notify("Note ajoutée sur Semble")

@@ -7,7 +7,7 @@ local Sync = require("shelfui/sync")
 local calls = {}
 Sync.publish_cards = function(handle, pw, items, on_done)
   calls[#calls + 1] = { handle = handle, pw = pw, n = #items, items = items }
-  for _, it in ipairs(items) do on_done(it, "at://did:plc:x/network.cosmik.card/3abc") end
+  for _, it in ipairs(items) do on_done(it, "at://did:plc:x/network.cosmik.card/3abc", true) end
   return true
 end
 local H = require("shelfui/highlights")
@@ -44,6 +44,46 @@ H.flush(ui); check(#calls == 4 and calls[4].items[1].update_uri, "note ajoutée 
 H.disable(); ui.annotation.annotations[#ui.annotation.annotations + 1] = { text = "Autre", datetime = dt(now + 9) }
 local before = #calls
 H.flush(ui); check(#calls == before, "réglage coupé : plus rien n'est envoyé")
+-- carte publiée avant le rattachement au livre : elle est mise à jour pour s'y rattacher
+do
+  H.enable()
+  local sent = Settings.get("semble_sent", {})
+  for _, v in pairs(sent) do v.attached = nil end
+  Settings.set("semble_sent", sent)
+  local before = #calls
+  H.flush(ui)
+  check(#calls == before + 1 and calls[#calls].items[1].update_uri, "carte ancienne rattachée au livre par mise à jour")
+  H.flush(ui); check(#calls == before + 1, "une seule fois")
+end
+-- suppression d'un surlignage publié : sa carte est retirée, sans message
+local deleted
+package.loaded["shelfui/sync"].delete_cards = function(h, pw, uris) deleted = uris; return uris end
+H.enable()
+table.remove(ui.annotation.annotations, 2)   -- le surlignage « Un passage » est supprimé dans KOReader
+H.prune(ui)
+check(deleted and #deleted == 1 and deleted[1] == "at://did:plc:x/network.cosmik.card/3abc", "la carte du surlignage supprimé est retirée")
+deleted = nil; H.prune(ui); check(deleted == nil, "rien à supprimer la 2e fois")
+-- liste vide sans geste de suppression (chargement) : rien n'est supprimé
+local keep = ui.annotation.annotations; ui.annotation.annotations = {}
+package.loaded["shelfui/sync"].delete_cards = function() error("ne doit pas être appelé") end
+H.prune(ui); ui.annotation.annotations = keep
+ui.annotation.annotations = {}   -- liste vide (chargement) : ne supprime plus que ce qui était publié pour ce livre
+-- plus aucun surlignage publié pour le livre : la collection créée par le plugin est supprimée
+do
+  Settings.set("semble_collections", { ["Faites mieux !"] = { uri = "at://did:plc:x/network.cosmik.collection/col1", cid = "c" } })
+  Settings.set("semble_books", { [ "https://bookhive.buzz/books/bk_X" ] = { uri = "at://did:plc:x/network.cosmik.card/book", title = "Faites mieux !", link = "at://did:plc:x/network.cosmik.collectionLink/lnk1" } })
+  Settings.set("semble_sent", { k = { uri = "at://did:plc:x/network.cosmik.card/3abc", book = "Faites mieux !" } })
+  local dropped
+  package.loaded["shelfui/sync"].delete_cards = function(h, pw, uris) dropped = uris; return uris end
+  H.drop_empty_collection("Faites mieux !")
+  check(dropped == nil, "il reste un surlignage publié : la collection reste")
+  Settings.set("semble_sent", {})
+  H.drop_empty_collection("Faites mieux !")
+  check(dropped and #dropped == 2 and dropped[1]:find("lnk1") and dropped[2]:find("col1"), "lien puis collection supprimés")
+  check(Settings.get("semble_collections")["Faites mieux !"] == nil and next(Settings.get("semble_books")) == nil, "caches vidés")
+  Settings.set("semble_collections", { ["X"] = { uri = "at://did:plc:x/network.cosmik.collection/old", reused = true } })
+  dropped = nil; H.drop_empty_collection("X"); check(dropped == nil, "une collection préexistante n'est jamais supprimée")
+end
 -- format de la carte
 package.loaded["shelfui/sync"] = nil; local S = require("shelfui/sync")
 local rec = S.card_record(calls[1].items[1])
