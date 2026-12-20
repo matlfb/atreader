@@ -1,0 +1,10 @@
+.DS_Store
+._*
+__pycache__/
+out/
+*.sdr/
+cache.lua
+covers/
+avatars/
+articles/
+books/
