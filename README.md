@@ -1,49 +1,60 @@
-# atreader — Étagère, a home screen for KOReader on e-ink readers
+# atreader — Étagère, a home screen for KOReader
 
-*(English summary below)*
+A KOReader plugin that replaces the file browser with a four-tab home screen (Home, Articles, Activity,
+Library), a Settings page and book sheets, fed by **atproto**: your [BookHive](https://bookhive.buzz) library,
+your follows' activity, your RSS subscriptions and standard.site documents.
+Designed for a Kindle Basic (600×800), also tested at 1072×1429.
 
-Plugin KOReader qui remplace l'explorateur de fichiers par un écran d'accueil à quatre onglets
-(Accueil, Articles, Activité, Librairie), une page Réglages et des fiches livre, alimentés par
-**atproto** : tes livres [BookHive](https://bookhive.buzz), l'activité de tes contacts, tes abonnements RSS
-et les articles standard.site. Conçu pour une Kindle Basic (600×800) et testé aussi en 1072×1429.
+> Personal project, tested on a Kindle Basic 10th gen (jailbroken) with KOReader v2026.07.1.
+> Provided as is, without warranty.
 
-> Projet personnel, testé sur Kindle Basic 10e génération (jailbreak) avec KOReader v2026.07.1.
-> Fourni tel quel, sans garantie.
+## Features
+- Opens automatically when KOReader starts; long-press the clock to quit back to the Kindle.
+- A book marked "reading" opens straight in the reader, at the progress recorded on BookHive
+  (unless KOReader already has a local position).
+- Offline articles (cleaned HTML + images): vertical scrolling with a ▲/▼ rail, horizontal swipe for
+  next/previous article, a "Read" check mark, then automatic deletion. Articles are kept out of KOReader's history.
+- French / English (also switches the keyboard layout: AZERTY / QWERTY), progress and clock at the bottom of
+  the reader, cover as sleep screen, battery and settings icons.
 
-## Ce que ça fait
-- Ouverture automatique au lancement de KOReader ; appui long sur l'heure pour quitter vers la Kindle.
-- Un livre « en cours » s'ouvre directement dans le lecteur, à l'avancement noté sur BookHive.
-- Articles lisibles hors ligne (HTML nettoyé + images), défilement vertical avec colonne ▲/▼,
-  balayage horizontal pour passer à l'article suivant/précédent, coche « Lu » puis suppression.
-- Français / English (change aussi le clavier : AZERTY / QWERTY), pourcentage et heure en bas du lecteur,
-  couverture en veille, icônes batterie et réglages.
-
-## Installer
-1. Copier `shelfui.koplugin/` dans `koreader/plugins/` de la liseuse, relancer KOReader.
-2. Générer les données depuis un ordinateur (aucun mot de passe, lecture publique uniquement) :
+## Install
+1. Copy `shelfui.koplugin/` into `koreader/plugins/` on the device and restart KOReader.
+2. Generate your data on a computer (no password needed, public data only):
    ```bash
-   python3 mac/sync.py ton-handle.bsky.social
+   python3 mac/sync.py your-handle.bsky.social
    ```
-   (`sips` est utilisé pour les miniatures : macOS.) Puis copier `mac/out/` dans `koreader/shelfui/` sur la liseuse.
-3. Option : Réglages > « Actualiser maintenant » met à jour livres et activité directement sur la liseuse (Wi-Fi).
-   Les articles ne sont mis à jour que par `mac/sync.py`.
+   (`sips` is used for thumbnails, so this step currently expects macOS.) Then copy `mac/out/` to
+   `koreader/shelfui/` on the device.
+3. Optional: Settings > "Refresh now" updates books and activity directly on the device (needs Wi-Fi).
+   Articles are only refreshed by `mac/sync.py`.
 
-## Vie privée et sécurité
-- Tout ce qui est lu est public. **Aucune écriture** sur ton compte atproto.
-- Le mot de passe d'application atproto (jamais ton vrai mot de passe) et le mot de passe de synchro BookHive
-  sont enregistrés **en clair** dans les réglages de KOReader sur la liseuse. N'utilise que des mots de passe révocables.
-- `mac/sync.py` télécharge des articles pour **ton usage personnel hors ligne** : respecte les droits des auteurs,
-  ne redistribue pas le dossier généré. Les pages payantes sont ignorées.
+## Settings
+- **atproto account**: handle, then sign-in with an *app password* (never your real password).
+- **BookHive reader**: configures KOReader's progress sync (KOSync) and OPDS catalogue with your BookHive
+  sync password, typed on the device.
+- **App**: language, open at startup, sleep-screen cover, 12/24 h clock.
 
-## Développement
-Les tests tournent sans KOReader, avec des faux modules : `lua tests/harness.lua shelfui.koplugin 600 800`
-(variable `SHELFUI_DIR` = dossier de travail), `tests/sync_test.lua` pour la synchro embarquée.
+## Controls
+- Tabs: bottom bar. Gear icon: settings.
+- Home: horizontal swipe for the carousel.
+- Articles, Activity, Library, Settings, book sheet: vertical swipe or the ▲ ▼ arrows on the right.
+- Tap a book you own to open it in the reader; otherwise its sheet opens.
+- Long-press the clock: quit to the Kindle.
 
-## English
-atreader (the "Étagère" plugin) is a KOReader plugin that replaces the file browser with a four-tab home screen (Home, Articles, Activity,
-Library) fed by atproto: your BookHive library, your follows' activity, RSS subscriptions and standard.site documents.
-Install `shelfui.koplugin/` into `koreader/plugins/`, run `python3 mac/sync.py your-handle` and copy `mac/out/` to
-`koreader/shelfui/`. Read-only on your account; credentials typed on the device are stored in plain text in KOReader's settings.
+## Privacy and security
+- Everything read is public. The plugin **never writes** to your atproto account.
+- The atproto app password and the BookHive sync password are stored **in clear text** in KOReader's settings
+  on the device. Only use revocable passwords.
+- `mac/sync.py` downloads articles for **your own offline reading**. Respect authors' rights and do not
+  redistribute the generated folder. Paywalled pages are skipped.
 
-## Licence
-AGPL-3.0, comme KOReader (voir `LICENSE`).
+## Development
+Tests run without KOReader, using stub modules:
+`lua tests/harness.lua shelfui.koplugin 600 800` (set `SHELFUI_DIR` to a scratch directory) and
+`tests/sync_test.lua` for the on-device sync.
+
+## Uninstall
+Delete `koreader/plugins/shelfui.koplugin` (and `koreader/shelfui/` for the cache), then restart KOReader.
+
+## License
+AGPL-3.0, like KOReader (see `LICENSE`).
