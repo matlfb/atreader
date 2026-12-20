@@ -28,6 +28,15 @@ Designed for a Kindle Basic (600×800), also tested at 1072×1429.
 3. Optional: Settings > "Refresh now" updates books and activity directly on the device (needs Wi-Fi).
    Articles are only refreshed by `mac/sync.py`.
 
+## Publish your highlights (optional, writes to your account)
+`mac/annotations.py` reads the highlights KOReader stored on the plugged-in device and publishes them as
+[Semble](https://semble.so) note cards (`network.cosmik.card`) on your PDS. Preview by default; nothing is sent
+without `--send` and an explicit confirmation. **Cards are public.** Each highlight is published once.
+```bash
+python3 mac/annotations.py your-handle.bsky.social          # preview only
+python3 mac/annotations.py your-handle.bsky.social --send   # publish (asks for an app password)
+```
+
 ## Settings
 - **atproto account**: handle, then sign-in with an *app password* (never your real password).
 - **BookHive reader**: configures KOReader's progress sync (KOSync) and OPDS catalogue with your BookHive
