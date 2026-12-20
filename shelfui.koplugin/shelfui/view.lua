@@ -1379,6 +1379,23 @@ function ShelfView:_actSleep()
     self:_refresh()
 end
 
+function ShelfView:_actSemble()
+    local H = require("shelfui/highlights")
+    if Settings.get("semble_publish", false) then
+        H.disable()
+        self:_refresh()
+        return
+    end
+    if not Settings.get("connected", false) then
+        self:_modal("Connecte d'abord ton compte atproto (Connexion).", { { text = "OK" } })
+        return
+    end
+    self:_modal("Enregistrer tes surlignages sur atproto (cartes Semble) ? Ceux faits à partir de maintenant seront publiés en PUBLIC sur ton compte, avec la citation du livre.", {
+        { text = "Activer", fn = function() H.enable(); self:_refresh() end },
+        { text = "Annuler" },
+    })
+end
+
 function ShelfView:_actAutostart()
     Settings.set_autostart(not Settings.autostart())
     self:_refresh()
@@ -1421,6 +1438,10 @@ function ShelfView:_settingsRows()
           fn = function() self:_actAutostart() end },
         { tag = "sleep", label = "Couverture en veille", value = onoff(Settings.get("sleep_cover", true)),
           fn = function() self:_actSleep() end },
+        { tag = "semble", label = "Surlignages sur atproto",
+          value = Settings.get("semble_publish", false) and "Semble" or "Désactivé",
+          hint = "Facultatif, désactivé par défaut. Publie chaque surlignage en public sur ton compte (Wi-Fi requis).",
+          fn = function() self:_actSemble() end },
         { tag = "clock", label = "Format de l'heure", value = Settings.get("clock24", true) and "24 heures" or "12 heures",
           fn = function() self:_actClock() end },
         { kind = "note", label = "Un appui long sur l'heure ferme l'étagère." },

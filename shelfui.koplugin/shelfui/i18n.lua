@@ -5,6 +5,11 @@
 local I18N = { lang = "fr" }
 
 local EN = {
+    ["Surlignages sur atproto"] = "Highlights on atproto", ["Désactivé"] = "Off",
+    ["Facultatif, désactivé par défaut. Publie chaque surlignage en public sur ton compte (Wi-Fi requis)."] = "Optional, off by default. Publishes each highlight publicly on your account (Wi-Fi required).",
+    ["Connecte d'abord ton compte atproto (Connexion)."] = "Connect your atproto account first (Connection).",
+    ["Enregistrer tes surlignages sur atproto (cartes Semble) ? Ceux faits à partir de maintenant seront publiés en PUBLIC sur ton compte, avec la citation du livre."] = "Save your highlights on atproto (Semble cards)? Those made from now on will be published PUBLICLY on your account, with the quote from the book.",
+    ["Activer"] = "Enable", ["Note ajoutée sur Semble"] = "Note added on Semble", ["Surlignage publié sur Semble"] = "Highlight published on Semble",
     -- onglets et titres
     ["Accueil"] = "Home", ["Articles"] = "Articles", ["Activité"] = "Activity", ["Librairie"] = "Library",
     ["Réglages"] = "Settings",

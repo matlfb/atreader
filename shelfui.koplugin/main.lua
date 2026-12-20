@@ -93,6 +93,20 @@ function ShelfUI:_gotoArticle(step)
     return true
 end
 
+-- Un surlignage ou une note vient d'être créé : on laisse 8 s pour ajouter une note, puis on publie sur Semble.
+function ShelfUI:onAnnotationsModified()
+    if self:_isArticle() or not self.ui.document then return end
+    local H = require("shelfui/highlights")
+    if not H.enabled() then return end
+    if self._flush_task then UIManager:unschedule(self._flush_task) end
+    self._flush_task = function()
+        self._flush_task = nil
+        local Notification = require("ui/widget/notification")
+        pcall(H.flush, self.ui, function(text) UIManager:show(Notification:new{ text = text }) end)
+    end
+    UIManager:scheduleIn(8, self._flush_task)
+end
+
 function ShelfUI:onCloseDocument()
     if self:_isArticle() then
         local dir = article_dir()
@@ -170,7 +184,17 @@ function ShelfUI:_installRail()
 end
 
 function ShelfUI:onReaderReady()
-    if not self:_isArticle() then return end
+    if not self:_isArticle() then
+        -- réessaie les surlignages restés en attente (hors ligne la dernière fois)
+        local H = require("shelfui/highlights")
+        if H.enabled() then
+            UIManager:scheduleIn(10, function()
+                local Notification = require("ui/widget/notification")
+                pcall(H.flush, self.ui, function(text) UIManager:show(Notification:new{ text = text }) end)
+            end)
+        end
+        return
+    end
     local Event = require("ui/event")
     local function set_scroll()
         self.ui:handleEvent(Event:new("SetViewMode", "scroll"))

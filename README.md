@@ -28,7 +28,13 @@ Designed for a Kindle Basic (600×800), also tested at 1072×1429.
 3. Optional: Settings > "Refresh now" updates books and activity directly on the device (needs Wi-Fi).
    Articles are only refreshed by `mac/sync.py`.
 
-## Publish your highlights (optional, writes to your account)
+## Publish your highlights from the device (optional, opt-in, writes to your account)
+Settings > "Highlights on atproto" (off by default). Once enabled and confirmed, each new highlight is published
+as a public Semble note card from the e-reader itself, over the Wi-Fi connection you already have (it never turns
+Wi-Fi on). A note added or edited afterwards updates the same card. Only highlights made after enabling are sent.
+It reuses the app password you entered under "Connection".
+
+## Publish your highlights from a computer (optional, writes to your account)
 `mac/annotations.py` reads the highlights KOReader stored on the plugged-in device and publishes them as
 [Semble](https://semble.so) note cards (`network.cosmik.card`) on your PDS. Preview by default; nothing is sent
 without `--send` and an explicit confirmation. **Cards are public.** Each highlight is published once.

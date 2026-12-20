@@ -197,6 +197,71 @@ function Sync.login(handle, password)
     return res == 200, "HTTP " .. tostring(res)
 end
 
+-- Publication d'un surlignage : carte Semble (network.cosmik.card, type NOTE) ---------------
+-- it = { title, author, quote, note, chapter, page, datetime ("AAAA-MM-JJ hh:mm:ss"), url }
+local MAX_CARD = 9500
+
+function Sync.card_text(it)
+    local parts = {}
+    if it.quote and it.quote ~= "" then parts[#parts + 1] = "« " .. it.quote .. " »" end
+    if it.note and it.note ~= "" then parts[#parts + 1] = it.note end
+    local where = { (it.title or "?") .. ((it.author and it.author ~= "") and (" — " .. it.author) or "") }
+    if it.chapter and it.chapter ~= "" then where[#where + 1] = tostring(it.chapter) end
+    if it.page then where[#where + 1] = "p. " .. tostring(it.page) end
+    parts[#parts + 1] = "— " .. table.concat(where, " · ")
+    local t = table.concat(parts, "\n\n")
+    if #t > MAX_CARD then t = t:sub(1, MAX_CARD - 3) .. "…" end
+    return t
+end
+
+function Sync.card_record(it)
+    local ts = os.time()
+    local y, mo, d, h, mi, se = tostring(it.datetime or ""):match("^(%d+)-(%d+)-(%d+) (%d+):(%d+):(%d+)$")
+    if y then ts = os.time({ year = y, month = mo, day = d, hour = h, min = mi, sec = se }) end
+    local rec = {
+        ["$type"] = "network.cosmik.card",
+        type = "NOTE",
+        content = { ["$type"] = "network.cosmik.card#noteContent", text = Sync.card_text(it) },
+        createdAt = os.date("!%Y-%m-%dT%H:%M:%S.000Z", ts),
+    }
+    if it.url then rec.url = it.url end
+    return rec
+end
+
+-- Ouvre une session avec le mot de passe d'application, puis publie les cartes données.
+-- Renvoie le nombre de cartes publiées et, en cas d'échec, un message d'erreur.
+function Sync.publish_cards(handle, password, items, on_done)
+    local ok, err = pcall(function()
+        handle = tostring(handle):gsub("^@", "")
+        local did = Sync.resolve(handle)
+        local pds = Sync.pds_of(did)
+        local body, code = Sync.http(pds .. "/xrpc/com.atproto.server.createSession", {
+            method = "POST", headers = { ["Content-Type"] = "application/json" },
+            body = json().encode({ identifier = handle, password = password }),
+        })
+        if not body or code ~= 200 then error("connexion refusée (" .. tostring(code) .. ")", 0) end
+        local sess = json().decode(body)
+        for _, it in ipairs(items) do
+            local rec = Sync.card_record(it)
+            local endpoint, payload = "createRecord", { repo = sess.did, collection = "network.cosmik.card", record = rec }
+            if it.update_uri then
+                -- note ajoutée après coup : on met à jour la carte déjà publiée
+                endpoint = "putRecord"
+                payload.rkey = it.update_uri:match("([^/]+)$")
+            end
+            local res, c = Sync.http(pds .. "/xrpc/com.atproto.repo." .. endpoint, {
+                method = "POST",
+                headers = { ["Content-Type"] = "application/json", Authorization = "Bearer " .. sess.accessJwt },
+                body = json().encode(payload),
+            })
+            if not res or c ~= 200 then error("publication refusée (" .. tostring(c) .. ")", 0) end
+            local okd, d = pcall(json().decode, res)
+            if on_done then on_done(it, okd and type(d) == "table" and d.uri or nil) end
+        end
+    end)
+    return ok, (not ok) and tostring(err) or nil
+end
+
 -- Fiche d'un livre ------------------------------------------------------------
 
 function Sync.load_detail(dir, id)
