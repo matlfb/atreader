@@ -149,10 +149,19 @@ end
 
 function ShelfUI:onSuspend() self:_pushProgress() end
 
-function ShelfUI:onResume() require("shelfui/outbox").network_back() end
+-- Réveil ou retour du Wi-Fi avec atreader à l'écran : nouveaux articles (au plus une fois par heure).
+function ShelfUI:_articlesBack()
+    UIManager:scheduleIn(5, function() if self._view then self._view:_refreshArticles() end end)
+end
+
+function ShelfUI:onResume()
+    require("shelfui/outbox").network_back()
+    self:_articlesBack()
+end
 
 function ShelfUI:onNetworkConnected()
     require("shelfui/outbox").network_back()
+    self:_articlesBack()
     if self.ui and self.ui.document then
         UIManager:scheduleIn(2, function() if self.ui.document then require("shelfui/progress").drain(self.ui) end end)
     end

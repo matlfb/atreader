@@ -99,6 +99,7 @@ function ShelfView:init()
     end
     if (Data.cache_info() or {}).did then
         UIManager:scheduleIn(1, function() self:_refreshBooks() end)
+        UIManager:scheduleIn(4, function() self:_refreshArticles() end)
     end
     local full = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }
     self:registerTouchZones({
@@ -1608,6 +1609,45 @@ function ShelfView:_refreshBooks()
     tick()
 end
 
+-- Nouveaux articles en arrière-plan : au plus une fois par heure, à l'ouverture d'atreader ou de l'onglet Articles,
+-- au réveil et au retour du Wi-Fi. Si trop de flux n'ont pas répondu, nouvel essai après cinq minutes.
+local ARTICLES_EVERY, ARTICLES_RETRY = 3600, 300
+local articles_job, articles_try = nil, 0
+
+function ShelfView:_refreshArticles()
+    local now = os.time()
+    if self.syncing or articles_job or now - articles_try < ARTICLES_RETRY then return end
+    local age = now - Settings.get("articles_synced", 0)
+    if age >= 0 and age < ARTICLES_EVERY then return end
+    if not require("shelfui/progress").online() then return end
+    local job
+    job = Sync.new_articles_job(Data.cache_dir, { on_saved = function(complete)
+        if complete then Settings.set("articles_synced", os.time()) end
+        self:_keepArticlePlace(function() Data.reload_cache(); self:_reloadData() end)
+        if UIManager.isWidgetShown and UIManager:isWidgetShown(self) then self:_refresh() end
+    end })
+    if not job then return end
+    articles_job, articles_try = job, now
+    -- on va toujours au bout, même annulée, pour que les processus lancés se terminent proprement
+    local function tick()
+        local more = job:step()
+        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) else articles_job = nil end
+    end
+    tick()
+end
+
+-- Recharge la liste sans déplacer l'article affiché en haut de l'écran.
+function ShelfView:_keepArticlePlace(reload)
+    local item_h, scroll = self.p(126), self.scroll.articles or 0
+    local index = math.floor(scroll / item_h) + 1
+    local first = scroll > 0 and self:_visibleArticles()[index]
+    reload()
+    if not first then return end
+    for i, a in ipairs(self:_visibleArticles()) do
+        if a.file == first.file then self.scroll.articles = scroll + (i - index) * item_h return end
+    end
+end
+
 local function reco_language() return Settings.lang() == "en" and "English" or "French" end
 
 -- Ta bibliothèque a changé (ou une semaine est passée) : nouvelles recommandations en arrière-plan.
@@ -1633,6 +1673,7 @@ end
 
 function ShelfView:_startSync(handle)
     self.syncing = { done = 0, total = 1 }
+    if articles_job then articles_job.cancelled = true end      -- la synchro complète s'en charge
     local job = Sync.new_job(handle, Data.cache_dir, {
         on_saved = function() self:_onSaved() end,
         language = reco_language(),
@@ -1643,6 +1684,7 @@ function ShelfView:_startSync(handle)
             self.syncing = nil
             if ok then
                 Settings.set("last_sync", os.time())
+                Settings.set("articles_synced", os.time())
                 UIManager:scheduleIn(3, function() self:_proposeProgress() end)
                 Data.reload_cache()
                 self:_reloadData()
@@ -2239,6 +2281,9 @@ function ShelfView:_setTab(id)
     if id == "settings" then self.settings_page = nil end
     self.tab = id
     self:_refresh()
+    if id == "articles" and (Data.cache_info() or {}).did then
+        UIManager:scheduleIn(0.5, function() self:_refreshArticles() end)
+    end
 end
 
 function ShelfView:_shiftCarousel(delta)

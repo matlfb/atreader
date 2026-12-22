@@ -709,6 +709,25 @@ function Sync.new_job(handle, dir, hooks)
     return job
 end
 
+-- Liste des articles seule, en arrière-plan. hooks.on_saved(complet) : complet si au moins la moitié des flux a répondu.
+function Sync.new_articles_job(dir, hooks)
+    local cache = read_cache(dir)
+    if not (cache and cache.did and cache.pds) then return nil end
+    local job = { queue = {}, done = 0, total = 0, errors = {} }
+    require("shelfui/articles").schedule{
+        push = function(label, fn) job.queue[#job.queue + 1] = { label = label, fn = fn } end,
+        advance = function() end, expect = function() end, json = json, mkdir = Sync.mkdir, dir = dir, tmp = "/.auto_",
+        did = cache.did, pds = cache.pds, pds_of = Sync.pds_of, iso_to_ts = Sync.iso_to_ts, now = Sync.now(),
+        previous = cache.articles, skip_feeds = cache.skip_feeds or {},
+        cancelled = function() return job.cancelled end,
+        save = function(list, skip, complete)
+            if patch_cache(dir, { articles = list, skip_feeds = skip }) then hooks.on_saved(complete) end
+        end,
+    }
+    add_step(job, hooks)
+    return job
+end
+
 -- Recommandations seules, à l'ouverture d'atreader. Renvoie nil s'il n'y a rien à recalculer.
 function Sync.new_reco_job(dir, hooks)
     local cache = read_cache(dir)

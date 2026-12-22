@@ -559,7 +559,7 @@ end
 
 function Articles.schedule(ctx)
     local dir = ctx.dir .. "/articles"
-    local found = {}
+    local found, answered = {}, 0
     local function records(collection)
         local ok, r = pcall(function()
             return ctx.json().decode(Articles.fetch(ctx.pds .. "/xrpc/com.atproto.repo.listRecords?repo=" .. ctx.did
@@ -610,7 +610,7 @@ function Articles.schedule(ctx)
             end
         end
         ctx.expect(#jobs)
-        local poll = Articles.pool(jobs, FEED_WORKERS, 25, dir .. "/.feed_", function(job)
+        local poll = Articles.pool(jobs, FEED_WORKERS, 25, dir .. (ctx.tmp or "/.feed_"), function(job)
             if job.url then return read_feed(ctx, job) end
             local a = Articles.document(ctx, job.did, job.col, job.rkey)
             a.file = Articles.file_name(a)
@@ -618,13 +618,15 @@ function Articles.schedule(ctx)
         end, function(job, r)
             ctx.advance(1)
             if not r then return end
+            answered = answered + 1
             if r.podcast then ctx.skip_feeds[job.url] = true end
             for _, a in ipairs(r.items or {}) do found[#found + 1] = a end
         end)
         ctx.push("flux", function() if poll() then return "wait" end end)
         ctx.push("articles", function()
+            if ctx.cancelled and ctx.cancelled() then return end
             local list = merged()
-            ctx.save(list, ctx.skip_feeds)
+            ctx.save(list, ctx.skip_feeds, #jobs > 0 and answered >= #jobs / 2)
             pcall(clean_files, dir, list)
         end)
     end)
