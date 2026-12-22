@@ -72,21 +72,36 @@ end
 Data._relative = relative
 
 local sample_books, sample_activity, sample_articles
+-- Les données d'exemple ne servent qu'aux tests : sur une liseuse, une liste vide reste vide.
+local on_device = pcall(require, "datastorage")
 
 function Data.get_books()
     if cache and cache.books and #cache.books > 0 then
         Data.is_sample = false
         local out = {}
-        for i, b in ipairs(cache.books) do
+        for i, b in ipairs(require("shelfui/outbox").overlay_books(cache.books)) do
             out[i] = {
                 id = b.hiveId or i, title = b.title or "?", author = b.author or "",
-                progress = b.progress or 0, status = b.status or "toread",
+                progress = b.progress or 0, status = b.status or "toread", updated = b.updated,
                 tone = 0x77, cover = cover_path(b.hiveId),
             }
         end
         return out
     end
-    return sample_books()
+    return on_device and {} or sample_books()
+end
+
+-- Recommandations calculées à la dernière actualisation, sans les livres ajoutés depuis.
+function Data.get_recommendations()
+    local out, mine = {}, {}
+    for _, b in ipairs(cache and cache.books or {}) do if b.hiveId then mine[b.hiveId] = true end end
+    for _, r in ipairs(cache and cache.recommendations or {}) do
+        if not mine[r.hiveId] then
+            out[#out + 1] = { id = r.hiveId, title = r.title or "?", author = r.author or "", progress = 0, status = "reco",
+                              tone = 0x77, cover = cover_path(r.hiveId) }
+        end
+    end
+    return out
 end
 
 local function map_activity(list)
@@ -106,7 +121,7 @@ function Data.get_activity()
     if cache and cache.activity and #cache.activity > 0 then
         return map_activity(cache.activity)
     end
-    return sample_activity()
+    return on_device and {} or sample_activity()
 end
 
 -- Activité publique de tout le monde sur BookHive.
@@ -114,7 +129,7 @@ function Data.get_everyone()
     if cache and cache.everyone and #cache.everyone > 0 then
         return map_activity(cache.everyone)
     end
-    return sample_activity()
+    return on_device and {} or sample_activity()
 end
 
 sample_books = function()
@@ -160,11 +175,12 @@ Data.get_articles = function()
                 meta = a.minutes and (a.minutes .. " min") or Data.relative(a.ts or 0),
                 id = a.file,
                 file = a.file and (Data.cache_dir .. "/articles/" .. a.file) or nil,
-                tone = 0x99, thumb = thumb, url = a.url, ts = a.ts,
+                tone = 0x99, thumb = thumb, thumb_url = a.thumb_url, url = a.url, ts = a.ts,
             }
         end
         return out
     end
+    if cache or on_device then return {} end          -- compte synchronisé, mais pas encore d'article
     return {
         { source = "pckt", pub = "Carnets de Léa", title = "Lire lentement sur une liseuse", tone = 0x66,
           excerpt = "Ce que change une liseuse quand on arrête de chercher à lire plus vite, et pourquoi ça fait du bien.",

@@ -162,9 +162,6 @@ check(d.description == "Bonjour monde", "fiche : description nettoyée du HTML")
 check(#d.reviews >= 1 and d.reviews[1].rating == "4,5", "fiche : avis avec note 4,5")
 check(Sync.load_detail(OUT, "bk_test").year == 2022, "fiche : relue depuis le disque")
 
--- connexion
-check(Sync.login("@alice.test", "pw") == true and posted and posted:find('"alice.test"', 1, true), "connexion : requête createSession")
-
 -- aide
 check(Sync.iso_to_ts("2026-12-20T14:53:55.663Z") == 1797778435, "iso_to_ts")
 check(Sync.stars_text(9) == "4,5" and Sync.stars_text(10) == "5" and Sync.stars_text(nil) == nil, "stars_text")

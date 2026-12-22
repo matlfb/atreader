@@ -7,7 +7,7 @@ tmp = tempfile.mkdtemp()
 sdr = os.path.join(tmp, "documents", "Downloads", "Livre.sdr"); os.makedirs(sdr)
 os.makedirs(os.path.join(tmp, "koreader", "shelfui"))
 open(os.path.join(tmp, "koreader", "shelfui", "cache.lua"), "w").write(
-    'return {\n  ["books"] = {\n    {\n      ["hiveId"] = "bk_TEST",\n      ["title"] = "Faites mieux !",\n    },\n  },\n}\n')
+    'return {\n  ["books"] = {\n    {\n      ["hiveId"] = "bk_TEST",\n      ["title"] = "Bonne lecture !",\n    },\n  },\n}\n')
 open(os.path.join(sdr, "metadata.epub.lua"), "w").write('''-- we can read Lua syntax here!
 return {
     ["annotations"] = {
@@ -22,8 +22,8 @@ return {
         [2] = { ["datetime"] = "2026-12-20 10:05:00", ["pageno"] = 5 },
     },
     ["doc_props"] = {
-        ["authors"] = "Jean-Luc Mélenchon",
-        ["title"] = "Faites mieux !",
+        ["authors"] = "Prosper Mérimée",
+        ["title"] = "Bonne lecture !",
     },
 }
 ''')

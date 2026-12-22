@@ -21,6 +21,13 @@ end
 package.preload["ui/font"] = function() return { getFace = function(_, n, s) return { n = n, s = s } end } end
 package.preload["ui/geometry"] = function() return { new = function(_, t) return t end } end
 package.preload["ui/widget/infomessage"] = function() return { new = function(_, t) infos[#infos+1] = t.text; return t end } end
+package.preload["ui/widget/iconwidget"] = function()
+  local I = Base:extend{}
+  function I:paintTo(_, x, y) drawn.icons = (drawn.icons or 0) + 1; drawn.texts[#drawn.texts + 1] = { x = x, y = y, t = "icon:" .. self.file:match("([^/]+)%.svg$") }
+    assert(io.open(self.file), "icône absente : " .. self.file):close() end
+  function I:free() end
+  return I
+end
 package.preload["ui/widget/container/widgetcontainer"] = function() return Base:extend{} end
 package.preload["ui/widget/container/inputcontainer"] = function()
   local IC = Base:extend{}
@@ -62,9 +69,6 @@ local lastmodal
 package.preload["ui/widget/buttondialog"] = function()
   return { new = function(_, o) lastmodal = o return o end }
 end
-package.preload["ui/widget/iconwidget"] = function()
-  return { new = function(_, o) o.paintTo = function() drawn.icons = (drawn.icons or 0) + 1 end; o.free = function() end; return o end }
-end
 package.preload["ffi/sha2"] = function() return { md5 = function(s) return "md5:" .. s end } end
 package.preload["ui/event"] = function() return { new = function(_, n, a) return { name = n, arg = a } end } end
 local exits = 0
@@ -92,6 +96,7 @@ local function paint(view) drawn.texts = {}; view:paintTo(bb, 0, 0) end
 local function has(str) for _, t in ipairs(drawn.texts) do if t.t:find(str, 1, true) then return true end end return false end
 local function check(cond, msg) if not cond then error("ECHEC: " .. msg, 2) end print("ok  " .. msg) end
 
+require("shelfui/settings").set("lang", "fr")
 local ShelfUI = dofile(PLUGIN .. "/main.lua")
 local plugin = ShelfUI:new{ ui = { menu = { registerToMainMenu = function() end } } }
 local items = {}
@@ -124,7 +129,7 @@ end
 local s = SW / 600
 local function P(n) return math.floor(n * s + 0.5) end
 
-paint(v); check(has("En cours") and has("Chez tes abonnés") and has("Dune"), "accueil dessiné")
+paint(v); check(has("En cours") and has("Recommandé pour toi") and has("Dune"), "accueil dessiné")
 check(drawn.offscreen == 0, "aucun texte hors écran")
 local nav_y = SH - P(84) + P(40)
 tap(v, SW * 0.375, nav_y); paint(v); check(v.tab == "articles" and has("Lire lentement"), "tap onglet Articles")
@@ -136,10 +141,12 @@ tap(v, P(24) + P(40), P(76) + P(20)); paint(v)
 local before = v.lib_filter
 check(before ~= "all" or true, "chip tapé")
 v.lib_filter = "all"; v.scroll.library = 0; paint(v)
-check(has("Dune") and not has("Ubik"), "librairie : Ubik hors de la zone visible")
+-- sans image, le titre est écrit sur la couverture, puis dans la légende dessous
+local function times(str) local n = 0 for _, t in ipairs(drawn.texts) do if t.t == str then n = n + 1 end end return n end
+check(has("Dune") and times("Ubik") <= 1, "librairie : la légende d'Ubik est hors de la zone visible")
 check(not has("page 1"), "librairie : pas d'indicateur de page")
 swipe(v, "north"); check(v.scroll.library > 0, "balayage vers le haut : la librairie défile")
-paint(v); check(has("Ubik"), "après défilement Ubik est visible")
+paint(v); check(times("Ubik") >= 1 and has("Philip K. Dick"), "après défilement Ubik est visible")
 swipe(v, "south"); check(v.scroll.library == 0, "balayage vers le bas : retour en haut")
 tap(v, SW * 0.125, nav_y); paint(v); check(v.tab == "home", "retour Accueil")
 check(v.car_i == 1, "carousel au début")
@@ -149,7 +156,7 @@ swipe(v, "east"); check(v.car_i == 1, "carousel borné à gauche")
 for _ = 1, 10 do swipe(v, "west") end
 check(v.car_i == 4, "carousel borné à droite (4 livres en cours)")
 v.car_i = 1; paint(v)
-check(not has("‹") and not has("›") or has("Tout voir ›"), "accueil sans flèches ‹ ›")
+check(has("Tout voir ") and has("icon:caret-right"), "accueil : « Tout voir » avec sa flèche")
 tap(v, P(24) + P(40), P(136) + P(60)); paint(v)
 check(v.tab == "book" and has("Retour"), "tap couverture sans fichier trouvé : fiche livre")
 tag(v, "back"); paint(v); check(v.tab == "home", "« Retour » ramène à l'accueil")
@@ -165,7 +172,23 @@ end
 tap(v, SW - P(30), P(80) + P(14)); paint(v)
 check(v.tab == "library" and v.lib_filter == "reading", "« Tout voir › » de En cours ouvre la librairie filtrée")
 tap(v, SW * 0.125, nav_y); paint(v)
-tap(v, SW - P(30), P(416) + P(14)); paint(v); check(v.tab == "activity", "« Tout voir › » mène à Activité")
+tap(v, SW - P(30), P(416) + P(14)); paint(v); check(v.tab == "recos" and has("Retour"), "« Tout voir › » ouvre la page des recommandations")
+tag(v, "back"); paint(v); check(v.tab == "home", "recommandations : retour à l'accueil")
+do -- recommandations : genres, doublons d'éditions, livres déjà possédés
+  local Reco = require("shelfui/reco")
+  local mine = { { id = "a", title = "Sapiens: A Brief History", rating = 4320, count = 1000000, genres = { "Nonfiction", "History" }, reading = true } }
+  local w, top = Reco.weights(mine)
+  check(#top == 1 and top[1] == "History" and w.Nonfiction == nil, "recommandations : genres vagues ignorés")
+  local function c(id, title, author, rating, count, g) return { id = id, title = title, author = author, rating = rating, count = count, genres = g } end
+  local r = Reco.rank(mine, {
+    c("b", "Sapiens : Une brève histoire", "Harari", 4320, 1001000, { "History" }),
+    c("c", "Homo Deus", "Harari", 4180, 298224, { "History" }), c("d", "Homo Deus (poche)", "Harari", 4180, 298100, { "History" }),
+    c("e", "Cuisine", "X", 4900, 90000, { "Cooking" }), c("f", "Maus", "Spiegelman", 4390, 389462, { "Comics", "History" }),
+  }, w)
+  local ids = {}
+  for _, x in ipairs(r) do ids[x.id] = true end
+  check(#r == 2 and ids.f and (ids.c or ids.d), "recommandations : ni traduction d'un livre à toi, ni doublon, ni genre étranger")
+end
 paint(v)
 check(not has("Fermer"), "plus de bouton « Fermer » dans la barre du haut")
 check(has(os.date("%H:%M")), "l'heure est affichée dans la barre du haut")
@@ -204,21 +227,21 @@ end
 -- barre de défilement : flèches seulement quand elles servent, sur chaque onglet défilant
 for _, tab in ipairs({ "articles", "activity", "library" }) do
   v2.tab = tab; v2.scroll[tab] = 0; v2.art_filter = "all"; v2.lib_filter = "all"; paint(v2)
-  check(has("▼") and not has("▲"), tab .. " : en haut, seule la flèche ▼")
+  check(has("icon:caret-down") and not has("icon:caret-up"), tab .. " : en haut, seule la flèche ▼")
   local before = v2.scroll[tab]
   tap(v2, SW - P(22), SH - P(84) - P(26)); paint(v2)
   check(v2.scroll[tab] > before, tab .. " : la flèche ▼ fait défiler")
   for _ = 1, 20 do swipe(v2, "north") end
   paint(v2)
-  check(has("▲") and not has("▼"), tab .. " : en bas, seule la flèche ▲")
+  check(has("icon:caret-up") and not has("icon:caret-down"), tab .. " : en bas, seule la flèche ▲")
   tap(v2, SW - P(22), P(137) + P(26)); paint(v2)
   check(v2.scroll[tab] < v2._scinfo[tab].max, tab .. " : la flèche ▲ remonte")
   v2.scroll[tab] = 0
 end
 do
-  local m = v:_matcher("Faites mieux ! de Mélenchon")
-  check(m("/mnt/us/documents/Faites mieux de Melenchon.epub"), "recherche : accents et ponctuation ignorés")
-  check(m("/mnt/us/documents/Me\204\129lenchon - Faites mieux.epub"), "recherche : accents décomposés")
+  local m = v:_matcher("Bonne lecture ! de Mérimée")
+  check(m("/mnt/us/documents/Bonne lecture de Merimee.epub"), "recherche : accents et ponctuation ignorés")
+  check(m("/mnt/us/documents/Me\204\129rime\204\129e - Bonne lecture.epub"), "recherche : accents décomposés")
   check(not m("/mnt/us/documents/Autre livre.epub"), "recherche : autre livre refusé")
   check(v:_matcher("Les Misérables")("/x/Les Miserables - Hugo.epub"), "recherche : mots vides ignorés")
 end
@@ -237,11 +260,11 @@ do
     { source = "rss", pub = "Blog", title = "Premier", excerpt = "x", meta = "3 min", tone = 0x99, id = "a.html", file = dir .. "/a.html" },
     { source = "rss", pub = "Blog", title = "Second", excerpt = "y", meta = "2 min", tone = 0x99, id = "b.html", file = dir .. "/b.html" },
   }
-  paint(v); check(not has("✓ Lu"), "aucun article marqué lu au départ")
+  paint(v); check(not has("icon:check"), "aucun article marqué lu au départ")
   tap(v, P(200), P(137) + P(50)); paint(v)
   check(opened2 == dir .. "/a.html", "toucher un article ouvre le lecteur directement")
   v.tab = "articles"; paint(v)
-  check(has("✓ Lu"), "l'article ouvert est coché « Lu »")
+  check(has("icon:check"), "l'article ouvert est coché « Lu »")
   check(v:_visibleArticles()[1].id == "b.html", "les articles lus passent à la fin")
   v:_purgeRead()
   local fh = io.open(dir .. "/a.html", "rb"); check(fh == nil, "article lu : fichier supprimé"); if fh then fh:close() end
@@ -266,6 +289,27 @@ do
   check(got[2] == nil, "position locale déjà connue : KOReader reprend seul")
   v:_openFile("/x/a.html")
   check(got[2] == nil, "article : pas de reprise")
+  -- l'avancement affiché est celui où le livre s'ouvre : le plus récent entre BookHive et la liseuse
+  local local_pct, local_ts = 0.30, 100
+  package.preload["docsettings"] = function() return {
+    hasSidecarFile = function() return true end, findSidecarFile = function() return "/x/s.lua" end,
+    open = function() return { readSetting = function() return local_pct end } end } end
+  package.loaded["docsettings"] = nil
+  local lfs_loaded = package.loaded["libs/libkoreader-lfs"]
+  package.loaded["libs/libkoreader-lfs"] = { attributes = function() return local_ts end }
+  local find = v._findFile
+  v._findFile = function() return "/x/livre.epub" end
+  local b = v:_withPositions({ { title = "T", status = "reading", progress = 0.45, updated = 200 } })[1]
+  check(b.progress == 0.45 and b.open_at == 45, "BookHive plus récent : le livre s'ouvrira à 45 %")
+  b = v:_withPositions({ { title = "T", status = "reading", progress = 0.45, updated = 50 } })[1]
+  check(b.progress == 0.30 and b.open_at == nil, "liseuse plus récente : son avancement est affiché")
+  local_pct = 0.452
+  b = v:_withPositions({ { title = "T", status = "reading", progress = 0.45, updated = 200 } })[1]
+  check(b.open_at == nil, "même endroit : KOReader reprend sa position exacte")
+  v._findFile = find
+  package.loaded["libs/libkoreader-lfs"] = lfs_loaded
+  v:_openFile("/x/livre.epub", { percent = 45, force = true })
+  check(type(got[2]) == "function", "position imposée même si la liseuse en connaît une autre")
   v.tab = "home"; closed = 0
 end
 -- engrenage, réglages, langue, saisie, connexion, BookHive, synchro
@@ -274,32 +318,59 @@ do
   G_reader_settings = { nilOrTrue = function() return true end,
     saveSetting = function(_, k, v) store[k] = v end, readSetting = function(_, k) return store[k] end, flush = function() end }
   local Settings = require("shelfui/settings")
+  Settings.set("lang", "fr"); Settings.set("setup", "full")
   local Sync = require("shelfui/sync")
   v2.tab = "home"; paint(v2)
   check(v2._gear_hit ~= nil, "l'engrenage plein est dessiné à côté de l'heure")
   check(v2._battery_level ~= nil, "icône de batterie dessinée entre l'engrenage et l'heure")
   tap(v2, v2._gear_hit.x + 8, P(30)); paint(v2)
-  check(v2.tab == "settings" and has("Compte atproto") and has("Lecteur BookHive"), "l'engrenage ouvre les réglages")
-  check(has("Identifiant (handle)") and has("Langue"), "réglages : lignes du haut")
-  swipe(v2, "north"); paint(v2)
-  check(has("Format de l'heure") and has("▲"), "réglages : on défile jusqu'à « Format de l'heure »")
-  swipe(v2, "south"); paint(v2)
+  check(v2.tab == "settings" and has("Réseau") and has("Comptes") and has("Système"), "l'engrenage ouvre les réglages")
+  tap(v2, v2._gear_hit.x + 8, P(30)); paint(v2)
+  check(v2.tab == "home", "retoucher l'engrenage referme les réglages")
+  tap(v2, v2._gear_hit.x + 8, P(30)); paint(v2); tag(v2, "back"); paint(v2)
+  check(v2.tab == "home", "réglages : bouton Retour")
+  tap(v2, v2._gear_hit.x + 8, P(30)); paint(v2)
+  tag(v2, "page_network"); paint(v2)
+  check(has("Tester la connexion") and has("icon:caret-left") and has("  Réglages"), "réglages : page Réseau")
+  tag(v2, "back"); paint(v2)
+  check(v2.tab == "settings" and v2.settings_page == nil and has("Comptes"), "sous-page : retour à l'accueil des réglages")
+  -- atteint une ligne des réglages en défilant depuis le haut, puis la touche
+  local touch = tag
+  local function tag(view, name)
+    for _, pg in ipairs({ "network", "display", "content", "account", "general", "system" }) do
+      view.settings_page = pg; view.scroll.settings = 0; paint(view)
+      for _ = 1, 4 do
+        if touch(view, name) then return true end
+        swipe(view, "north"); paint(view)
+      end
+    end
+    return false
+  end
+  check(tag(v2, "advanced") and Settings.get("advanced") == true, "mode avancé : désactivé par défaut, activable")
+  paint(v2)
+  check(has("Ouvrir au démarrage"), "mode avancé : réglages techniques visibles")
+  tag(v2, "advanced"); paint(v2)
+  check(Settings.get("advanced") == false and not has("Ouvrir au démarrage"), "mode avancé coupé : réglages techniques cachés")
 
   tag(v2, "handle"); lastdlg.typed = "  @alice.test "; lastdlg.buttons[1][2].callback()
   check(Settings.get("handle") == "alice.test", "saisie du handle (espaces et @ retirés)")
 
-  Sync.login = function() return true end
+  local Session = require("shelfui/session")
+  local in_session, typed = false, nil
+  Session.login = function(_, pw) in_session, typed = true, pw return true end
+  Session.ready = function() return in_session end
+  Session.close = function() in_session = false end
   tag(v2, "login")
   check(lastdlg.text_type == "password", "la saisie du mot de passe est masquée")
   lastdlg.typed = "pw-test"; lastdlg.buttons[1][2].callback()
-  check(Settings.get("connected") == true and Settings.get("app_password") == "pw-test", "connexion enregistrée")
+  check(in_session and typed == "pw-test" and Settings.get("app_password") == nil, "connexion enregistrée")
   tag(v2, "login")
-  check(Settings.get("connected") == true and lastmodal and lastmodal.buttons[1][1].text == "Se déconnecter",
+  check(in_session and lastmodal and lastmodal.buttons[1][1].text == "Se déconnecter",
         "toucher « Connexion » connecté ouvre une modale sans déconnecter")
   lastmodal.buttons[2][1].callback()
-  check(Settings.get("connected") == true, "modale : Annuler ne déconnecte pas")
+  check(in_session, "modale : Annuler ne déconnecte pas")
   tag(v2, "login"); lastmodal.buttons[1][1].callback()
-  check(Settings.get("connected") == false and Settings.get("app_password") == nil, "modale : Se déconnecter efface le mot de passe")
+  check(not in_session, "modale : Se déconnecter ferme la session")
   tag(v2, "login"); lastdlg.typed = "pw-test"; lastdlg.buttons[1][2].callback()
 
   v2.ui = { kosync = { settings = {}, settings_obj = { saveSetting = function() end, flush = function() end } },
@@ -324,12 +395,11 @@ do
   tag(v2, "sync"); check(steps == 3 and v2.syncing == nil and Settings.get("last_sync"), "synchro : tâches exécutées puis terminée")
 
   paint(v2); tag(v2, "lang"); paint(v2)
-  check(Settings.get("lang") == "en" and has("Settings") and has("Language") and has("Home"), "langue : anglais")
+  check(Settings.get("lang") == "en" and has("Language and time") and has("Language") and has("Home"), "langue : anglais")
   check(G_reader_settings:readSetting("keyboard_layout") == "en" and G_reader_settings:readSetting("flash_keyboard") == true, "clavier QWERTY en anglais")
   tag(v2, "lang"); paint(v2)
-  check(Settings.get("lang") == "fr" and has("Réglages") and has("Accueil"), "langue : retour au français")
+  check(Settings.get("lang") == "fr" and has("Langue et heure") and has("Accueil"), "langue : retour au français")
   check(G_reader_settings:readSetting("keyboard_layout") == "fr", "clavier AZERTY en français")
-  swipe(v2, "north"); paint(v2)
   tag(v2, "sleep"); check(Settings.get("sleep_cover") == false, "veille : couverture désactivable")
   tag(v2, "sleep"); check(Settings.get("sleep_cover") == true and G_reader_settings:readSetting("screensaver_type") == "cover"
         and G_reader_settings:readSetting("screensaver_show_message") == false, "veille : couverture du livre, sans message")
@@ -346,9 +416,9 @@ do
   end
   v2.tab = "activity"; v2.act_filter = "friends"; v2.activity[1].hiveId = "bk_test"; paint(v2)
   tap(v2, P(200), P(137) + P(60)); paint(v2)
-  check(v2.tab == "book" and has("Pas dans ta librairie"), "activité : la fiche d'un livre hors librairie s'ouvre")
-  check(has("Description") and has("Fantasy · Fiction") and has("4,2 ★"), "fiche : description, genres et note")
-  check(not has("Ajouter"), "fiche hors librairie : aucun bouton d'ajout")
+  check(v2.tab == "book" and has("À lire") and has("icon:plus"), "activité : fiche d'un livre hors librairie, avec le bouton À lire")
+  check(has("Description") and has("Fantasy · Fiction") and has("4,2 ") and has("icon:star"), "fiche : description, genres et note")
+  check(not has("Pas dans ta librairie"), "fiche hors librairie : le bouton remplace la mention")
   tag(v2, "back"); paint(v2); check(v2.tab == "activity", "retour à Activité")
   v2.tab = "home"
 end

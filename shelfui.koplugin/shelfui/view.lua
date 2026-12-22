@@ -18,10 +18,12 @@ local tr = I18N.tr
 local ok_net, NetworkMgr = pcall(require, "ui/network/manager")
 local ok_bd, ButtonDialog = pcall(require, "ui/widget/buttondialog")
 local ok_dlg, InputDialog = pcall(require, "ui/widget/inputdialog")
-local ok_icon, IconWidget = pcall(require, "ui/widget/iconwidget")
+local Icons = require("shelfui/icons")
+local Library = require("shelfui/library")
 local ok_ri, RenderImage = pcall(require, "ui/renderimage")
 local Screen = Device.screen
 
+local on_reader = pcall(require, "datastorage")       -- faux dans les tests
 local BLACK = Blitbuffer.COLOR_BLACK
 local WHITE = Blitbuffer.COLOR_WHITE
 
@@ -49,6 +51,7 @@ local LIB_FILTERS = {
     { id = "read", label = "Lus" },
 }
 local LIB_PER_PAGE = 6
+local BOOK_EXT = { epub = 1, pdf = 1, mobi = 1, azw3 = 1, azw = 1, cbz = 1, fb2 = 1, djvu = 1, txt = 1, kepub = 1, kfx = 1, prc = 1, rtf = 1, html = 1 }
 local ART_PER_PAGE = 4
 
 local ShelfView = InputContainer:extend{
@@ -76,17 +79,26 @@ function ShelfView:init()
     self._hits = {}
     self.scroll = {}
     self._scinfo = {}
-    I18N.set(Settings.get("lang", "fr"))
+    I18N.set(Settings.lang())
     Settings.clean_history(Data.cache_dir .. "/articles/")
     self:_purgeRead()
     self:_applySleep()
-    Settings.apply_footer()
-    self.books = Data.get_books()
+    if Settings.use("footer") then Settings.apply_footer() end
+    self:_loadBooks()
+    self.recos = Data.get_recommendations()
     self.activity = Data.get_activity()
     self.everyone = Data.get_everyone()
     self.articles = Data.get_articles()
     if Device:hasKeys() then
         self.key_events.Close = { { "Back" } }
+    end
+    require("shelfui/progress").ensure(self.ui)
+    if UIManager.nextTick then
+        UIManager:nextTick(function() pcall(require("shelfui/session").maintain) end)
+        UIManager:scheduleIn(2, function() self:_completeLibrary(); self:_proposeProgress() end)
+    end
+    if (Data.cache_info() or {}).did then
+        UIManager:scheduleIn(1, function() self:_refreshBooks() end)
     end
     local full = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }
     self:registerTouchZones({
@@ -115,8 +127,34 @@ function ShelfView:_face(size, bold, serif)
     return Font:getFace(bold and "tfont" or "cfont", px)
 end
 
+-- Sans compte, atreader se sert seulement de ce qui est sur la liseuse.
+function ShelfView:_hasAccount() return not on_reader or Settings.get("handle", "") ~= "" end
+
+function ShelfView:_tabs()
+    if self:_hasAccount() then return TABS end
+    return { TABS[1], TABS[4] }
+end
+
+-- Tes livres BookHive, puis ceux de la liseuse qui n'y sont pas.
+function ShelfView:_loadBooks()
+    self._files = Library.files()
+    local books = self:_withPositions(self:_hasAccount() and Data.get_books() or {})
+    if on_reader and self._files then
+        local matchers = {}
+        for _, b in ipairs(books) do matchers[#matchers + 1] = self:_matcher(b.title) or nil end
+        local mine = Library.books(self._files, function(path)
+            for _, m in ipairs(matchers) do if m(path) then return true end end
+            return false
+        end)
+        for _, b in ipairs(mine) do books[#books + 1] = b end
+        self.local_books = mine
+    end
+    self.books = books
+end
+
 function ShelfView:_reloadData()
-    self.books = Data.get_books()
+    self:_loadBooks()
+    self.recos = Data.get_recommendations()
     self.activity = Data.get_activity()
     self.everyone = Data.get_everyone()
     self.articles = Data.get_articles()
@@ -140,6 +178,14 @@ end
 
 function ShelfView:_textw(str, size, bold)
     str = tr(str)
+    local parts = Icons.split(str)
+    if parts then
+        local total = 0
+        for _, part in ipairs(parts) do
+            total = total + (part.icon and Icons.even(self.p(size) * part.k) or self:_textw(part.text, size, bold))
+        end
+        return total
+    end
     local tw = TextWidget:new{ text = str, face = self:_face(size, bold) }
     local w = tw:getSize().w
     if tw.free then tw:free() end
@@ -151,6 +197,8 @@ end
 function ShelfView:_text(bb, str, x, y, size, o)
     o = o or {}
     str = tr(str)
+    local parts = Icons.split(str)
+    if parts then return self:_textWithIcons(bb, parts, x, y, size, o) end
     local tw = TextWidget:new{
         text = str,
         face = self:_face(size, o.bold, o.serif),
@@ -170,23 +218,69 @@ function ShelfView:_text(bb, str, x, y, size, o)
             -- centre optique : milieu de la hauteur des capitales, pas de la boîte du texte
             local ok, bl = pcall(function() return tw:getBaseline() end)
             if ok and bl then
-                py = o.vc - bl + 0.36 * self.p(size)
+                -- line : taille du texte voisin, pour poser celui-ci sur la même ligne d'écriture
+                py = o.vc - bl + 0.36 * self.p(o.line or size)
             else
                 py = py + self.p(3)
             end
         end
     end
     if py < self.H then
-        tw:paintTo(bb, self._ox + math.floor(px), self._oy + math.floor(py))
+        tw:paintTo(bb, self._ox + math.floor(px), self._oy + math.floor(py + 0.5))
     end
     if tw.free then tw:free() end
     return sz.w
+end
+
+-- Texte contenant des symboles : chacun est dessiné comme une icône, à la taille du texte.
+function ShelfView:_textWithIcons(bb, parts, x, y, size, o)
+    local px = self.p(size)
+    local icons, total, height = 0, 0, 0
+    for _, part in ipairs(parts) do
+        if part.icon then
+            part.w = Icons.even(px * part.k)
+            icons = icons + part.w
+        end
+    end
+    local left = o.max_width and math.max(1, o.max_width - icons)
+    for _, part in ipairs(parts) do
+        if part.text then
+            part.tw = TextWidget:new{ text = part.text, face = self:_face(size, o.bold, o.serif), fgcolor = o.color or BLACK,
+                                      max_width = left and math.max(1, left) }
+            local sz = part.tw:getSize()
+            part.w, height = sz.w, math.max(height, sz.h)
+            if left then left = left - sz.w end
+        end
+        total = total + part.w
+    end
+    if o.align == "right" then x = x - total
+    elseif o.align == "center" then x = x + math.floor((o.width - total) / 2) end
+    local mid = o.vc or (y + (height > 0 and height or px * 1.35) / 2)
+    for _, part in ipairs(parts) do
+        if part.tw then
+            local py = mid - part.tw:getSize().h / 2
+            if o.vc and o.cap then
+                local ok, bl = pcall(function() return part.tw:getBaseline() end)
+                py = ok and bl and (mid - bl + 0.36 * px) or (py + self.p(3))
+            end
+            if py < self.H then part.tw:paintTo(bb, self._ox + math.floor(x), self._oy + math.floor(py + 0.5)) end
+            if part.tw.free then part.tw:free() end
+        elseif mid - part.w / 2 < self.H then
+            Icons.paint(bb, part.icon, self._ox + x, self._oy + mid - part.w / 2 + ((o.cap or height == 0) and 0 or self.p(1)), part.w, o.color and rawequal(o.color, WHITE) or false)
+        end
+        x = x + part.w
+    end
+    return total
 end
 
 function ShelfView:_textbox(bb, str, x, y, w, h, size, o)
     o = o or {}
     if y >= self.H then return end
     str = tr(str)
+    if Icons.split(str) and self:_textw(str, size, o.bold) <= w then
+        self:_text(bb, str, x, y, size, o)
+        return
+    end
     local tb = TextBoxWidget:new{
         text = str,
         face = self:_face(size, o.bold, o.serif),
@@ -244,6 +338,8 @@ function ShelfView:_blitImage(bb, path, x, y, w, h)
     end
     if not ent then return false end
     bb:blitFrom(ent.bb, self._ox + x, self._oy + y, ent.ox, ent.oy, w, h)
+    -- mode sombre : tout l'écran est inversé, on inverse donc les images d'avance pour qu'elles restent normales
+    if Screen.night_mode then bb:invertRect(self._ox + x, self._oy + y, w, h) end
     return true
 end
 
@@ -251,12 +347,20 @@ end
 function ShelfView:_cover(bb, book, x, y, w, h, selected)
     local p = self.p
     local has_img = self:_blitImage(bb, book.cover, x, y, w, h)
-    if not has_img then
+    if not has_img and x + w <= self.W then          -- pas de couverture : on en compose une, titre et auteur
+        self:_fill(bb, x, y, w, h, WHITE)
+        self:_fill(bb, x + p(12), y + p(42), w - p(24), p(3), BLACK)
+        self:_textbox(bb, book.title, x + p(12), y + p(52), w - p(24), h - p(96), 17, { bold = true, serif = true })
+        if book.author and book.author ~= "" then
+            self:_text(bb, book.author, x + p(12), 0, 13, { vc = y + h - p(20), max_width = w - p(24) })
+        end
+    elseif not has_img then
         self:_fill(bb, x, y, w, h, Blitbuffer.Color8(book.tone))
     end
     self:_box(bb, x, y, w, h, p(2), BLACK)
-    if book.progress > 0 and x + w <= self.W then
-        local label = self:_pct(book)
+    local tag = book.no_file and self.tab == "library" and tr("sans fichier") or nil
+    if (book.progress > 0 or tag) and x + w <= self.W then
+        local label = tag or self:_pct(book)
         if has_img then
             -- petit fond blanc pour rester lisible sur n'importe quelle image
             local lw = self:_textw(label, 15, true) + p(14)
@@ -264,8 +368,7 @@ function ShelfView:_cover(bb, book, x, y, w, h, selected)
             self:_box(bb, x + w - lw - p(6), y + p(6), lw, p(26), p(1), BLACK)
             self:_text(bb, label, x + w - lw - p(6), 0, 15, { bold = true, align = "center", width = lw, vc = y + p(19) })
         else
-            local fg = (book.tone <= 0x88) and WHITE or BLACK
-            self:_text(bb, label, x + w - p(12), y + p(10), 15, { bold = true, color = fg, align = "right" })
+            self:_text(bb, label, x + w - p(12), y + p(12), 15, { bold = true, align = "right" })
         end
     end
 end
@@ -340,6 +443,7 @@ function ShelfView:_bookFromActivity(a)
 end
 
 function ShelfView:_openBook(book)
+    if book.file then return self:_openFile(book.file) end
     local lib
     for _, b in ipairs(self.books) do
         if book.id and b.id == book.id then lib = b break end
@@ -352,12 +456,8 @@ function ShelfView:_openBook(book)
         sh.file = self:_findFile(lib.title)
         if sh.file then
             self.sheet = sh
-            -- livre en cours : à la première ouverture sur la liseuse, on reprend à l'avancement noté sur BookHive
-            local pct
-            if lib.status == "reading" and (lib.progress or 0) > 0.01 then
-                pct = math.min(99, math.floor(lib.progress * 100 + 0.5))
-            end
-            self:_openFile(sh.file, { percent = pct })
+            -- livre en cours : il s'ouvre à l'avancement affiché
+            self:_openFile(sh.file, { percent = lib.open_at, force = true })
             return
         end
     end
@@ -369,6 +469,48 @@ function ShelfView:_openBook(book)
     if not sh.detail and ok_net and NetworkMgr:isOnline() then
         self:_loadDetail()
     end
+end
+
+-- Dernière position lue sur cette liseuse : avancement (0 à 1) et date.
+local function local_position(file)
+    local ok, pct, ts = pcall(function()
+        local DocSettings = require("docsettings")
+        if not (DocSettings.findSidecarFile and DocSettings:hasSidecarFile(file)) then return end
+        local sidecar = DocSettings:findSidecarFile(file)
+        local lfs = require("libs/libkoreader-lfs")
+        return DocSettings:open(file):readSetting("percent_finished"), sidecar and lfs.attributes(sidecar, "modification")
+    end)
+    if ok and type(pct) == "number" then return pct, ts or 0 end
+end
+
+-- L'avancement affiché est toujours celui où le livre s'ouvrira : le plus récent entre BookHive et la liseuse.
+-- open_at n'est renseigné que s'il faut y aller soi-même (sinon KOReader reprend sa position, plus précise).
+function ShelfView:_withPositions(books)
+    local files                              -- noms des livres présents, relevés une seule fois
+    for _, b in ipairs(books) do
+        if b.status == "toread" then
+            if files == nil then
+                files = self._files and {} or false
+                for _, f in ipairs(self._files or {}) do if BOOK_EXT[f.ext] then files[#files + 1] = f.path end end
+            end
+            local match = files and self:_matcher(b.title)
+            if match then                    -- sinon on ne sait pas : on ne cache rien
+                b.no_file = true
+                for _, path in ipairs(files) do if match(path) then b.no_file = false break end end
+            end
+        end
+        if b.status == "reading" then
+            local file = self:_findFile(b.title)
+            local pct, ts
+            if file then pct, ts = local_position(file) end
+            if pct and ts > (b.updated or 0) then
+                b.progress = pct
+            elseif file and (b.progress or 0) > 0.01 and (not pct or math.abs(pct - b.progress) > 0.015) then
+                b.open_at = math.min(99, math.floor(b.progress * 100 + 0.5))
+            end
+        end
+    end
+    return books
 end
 
 -- Cherche le fichier du livre sur la liseuse (historique de lecture, puis dossier d'accueil).
@@ -390,7 +532,13 @@ local function words(str)
     return out
 end
 
-local BOOK_EXT = { epub = 1, pdf = 1, mobi = 1, azw3 = 1, azw = 1, cbz = 1, fb2 = 1, djvu = 1, txt = 1, kepub = 1, kfx = 1, prc = 1, rtf = 1, html = 1 }
+-- Plusieurs fichiers pour un même livre : l'EPUB d'abord, le .kfx d'Amazon (illisible dans KOReader) en dernier.
+local EXT_RANK = { epub = 1, kepub = 1, kfx = 3 }
+local function ext_rank(path)
+    local ext = (path:match("%.(%w+)$") or ""):lower()
+    if on_reader and not Library.can_open(path, ext) then return 3 end
+    return EXT_RANK[ext] or 2
+end
 
 function ShelfView:_matcher(title)
     local need = {}
@@ -411,21 +559,21 @@ end
 function ShelfView:_findFile(title)
     local matches = self:_matcher(title)
     if not matches then return nil end
+    local ok_l, lfs = pcall(require, "libs/libkoreader-lfs")
+    if not (ok_l and lfs) then lfs = nil end
     local ok_h, RH = pcall(require, "readhistory")
     if ok_h and RH and RH.hist then
         for _, it in ipairs(RH.hist) do
-            if it.file and matches(it.file) then return it.file end
+            if it.file and matches(it.file) and ext_rank(it.file) < 3
+                and (not lfs or lfs.attributes(it.file, "mode") == "file") then return it.file end
         end
     end
-    local ok_l, lfs = pcall(require, "libs/libkoreader-lfs")
-    if not (ok_l and lfs) then return nil end
-    local roots = {}
-    local home = G_reader_settings and G_reader_settings.readSetting and G_reader_settings:readSetting("home_dir")
-    if home then roots[#roots + 1] = home end
-    roots[#roots + 1] = "/mnt/us/documents"
+    if not lfs then return nil end
+    local best, best_rank
+    local roots = Settings.book_roots()
     local seen = {}
     local function scan(dir, depth)
-        if seen[dir] or depth > 3 then return nil end
+        if seen[dir] or depth > 3 or dir:match("/koreader$") then return nil end
         seen[dir] = true
         local ok, found = pcall(function()
             local subs = {}
@@ -437,7 +585,11 @@ function ShelfView:_findFile(title)
                         subs[#subs + 1] = path
                     else
                         local ext = name:match("%.(%w+)$")
-                        if ext and BOOK_EXT[ext:lower()] and matches(name) then return path end
+                        if ext and BOOK_EXT[ext:lower()] and matches(name) then
+                            local rank = ext_rank(name)
+                            if not best_rank or rank < best_rank then best, best_rank = path, rank end
+                            if best_rank == 1 then return path end
+                        end
                     end
                 end
             end
@@ -452,7 +604,7 @@ function ShelfView:_findFile(title)
         local r = scan(root, 0)
         if r then return r end
     end
-    return nil
+    return best
 end
 
 function ShelfView:_readBook()
@@ -475,8 +627,8 @@ function ShelfView:_openFile(file, opts)
     end
     local ok_r, ReaderUI = pcall(require, "apps/reader/readerui")
     if not (ok_r and ReaderUI) then return end
-    Settings.apply_footer()
-    -- On laisse l'étagère affichée pendant le chargement (sinon l'explorateur de fichiers apparaît
+    if Settings.use("footer") then Settings.apply_footer() end
+    -- On laisse atreader affichée pendant le chargement (sinon l'explorateur de fichiers apparaît
     -- un instant derrière), puis on la retire sans rafraîchir dès que le lecteur est ouvert.
     local after_open
     local pct = opts and opts.percent
@@ -487,7 +639,7 @@ function ShelfView:_openFile(file, opts)
         if ok_ds and DocSettings and DocSettings.hasSidecarFile then
             has_local = DocSettings:hasSidecarFile(file) and true or false
         end
-        if not has_local then
+        if opts.force or not has_local then
             after_open = function(reader)
                 local ok_ev, Event = pcall(require, "ui/event")
                 if ok_ev and reader and reader.handleEvent then
@@ -510,8 +662,35 @@ function ShelfView:_openFile(file, opts)
     UIManager:scheduleIn(0.25, wait_reader)
 end
 
+-- L'engrenage ouvre les réglages, et les referme si on le retouche.
+function ShelfView:_toggleSettings()
+    if self.tab == "settings" then
+        self.settings_page = nil
+        return self:_back()
+    end
+    self.settings_prev = self.tab
+    self:_setTab("settings")
+end
+
 function ShelfView:_back()
-    self.tab = self.sheet_prev or "home"
+    if self.needs_restart and self.tab == "settings" and self.settings_page == "integration" then
+        self.needs_restart = nil
+        self:_modal("Relance KOReader pour appliquer les changements.", {
+            { text = "Relancer maintenant", fn = function() UIManager:askForRestart() end }, { text = "Plus tard" } })
+    end
+    if self.tab == "settings" and self.settings_page == "integration" then
+        self.settings_page = "system"
+        self.scroll.settings = 0
+    elseif self.tab == "settings" and self.settings_page then
+        self.settings_page = nil          -- sous-page : retour à l'accueil des réglages
+        self.scroll.settings = 0
+    elseif self.tab == "settings" then
+        self.tab = self.settings_prev or "home"
+    elseif self.tab == "recos" then
+        self.tab = "home"
+    else
+        self.tab = self.sheet_prev or "home"
+    end
     self:_refresh()
 end
 
@@ -546,102 +725,62 @@ end
 
 -- Écrans ------------------------------------------------------------------
 
--- Icône de batterie : contour, petit plot à droite, remplissage proportionnel au niveau.
-function ShelfView:_battery(bb, x, y, w, h)
+-- Batterie : l'icône suit le niveau (le pourcentage exact est dans Réglages > Système).
+function ShelfView:_batteryState()
     local level, charging = 100, false
-    local ok, Device = pcall(require, "device")
-    if ok and Device and Device.getPowerDevice then
-        local ok2, pd = pcall(function() return Device:getPowerDevice() end)
-        if ok2 and pd then
-            local ok3, c = pcall(function() return pd:getCapacity() end)
-            if ok3 and type(c) == "number" then level = math.max(0, math.min(100, c)) end
-            local ok4, ch = pcall(function() return pd:isCharging() end)
-            charging = ok4 and ch and true or false
-        end
-    end
-    local p = self.p
-    local nub = p(4)
-    local bw = w - nub
-    self:_box(bb, x, y, bw, h, p(2), BLACK)
-    self:_fill(bb, x + bw, y + math.floor(h / 4), nub, math.floor(h / 2), BLACK)
-    local inner = bw - p(6)
-    local fillw = math.floor(inner * level / 100 + 0.5)
-    if fillw > 0 then self:_fill(bb, x + p(3), y + p(3), fillw, h - p(6), BLACK) end
-    if charging then
-        self:_text(bb, "⚡", x, 0, 13, { bold = true, align = "center", width = bw, vc = y + h / 2, color = level > 50 and WHITE or BLACK })
-    end
-    self._battery_level = level
+    pcall(function()
+        local pd = Device:getPowerDevice()
+        local c = pd:getCapacity()
+        if type(c) == "number" then level = math.max(0, math.min(100, c)) end
+        charging = pd:isCharging() and true or false
+    end)
+    return level, charging
 end
 
--- Engrenage plein, dessiné à la main : disque, 8 dents, trou central.
-function ShelfView:_gear(bb, x, y, size)
-    local c = size / 2
-    local R = size * 0.34           -- rayon du corps
-    local T = size * 0.50           -- rayon extérieur des dents
-    local hole = size * 0.15
-    local hw = size * 0.11          -- demi-largeur d'une dent
-    local function in_tooth(dx, dy)
-        -- 4 dents droites (axes) et 4 dents diagonales
-        local d1 = math.abs(dx) <= hw and math.abs(dy) <= T
-        local d2 = math.abs(dy) <= hw and math.abs(dx) <= T
-        local u, v = (dx + dy) * 0.7071, (dx - dy) * 0.7071
-        local d3 = math.abs(u) <= hw and math.abs(v) <= T
-        local d4 = math.abs(v) <= hw and math.abs(u) <= T
-        return d1 or d2 or d3 or d4
-    end
-    for row = 0, size - 1 do
-        local dy = row + 0.5 - c
-        local run_start
-        for col = 0, size do
-            local on = false
-            if col < size then
-                local dx = col + 0.5 - c
-                local r2 = dx * dx + dy * dy
-                on = (r2 <= R * R or in_tooth(dx, dy)) and r2 > hole * hole
-            end
-            if on and not run_start then run_start = col end
-            if not on and run_start then
-                self:_fill(bb, x + run_start, y + row, col - run_start, 1, BLACK)
-                run_start = nil
-            end
-        end
-    end
+function ShelfView:_battery(bb, x, y, w, h)
+    local level, charging = self:_batteryState()
+    local name = charging and "charging" or level >= 90 and "full" or level >= 60 and "high" or level >= 35 and "medium" or level >= 10 and "low" or "empty"
+    Icons.paint(bb, "battery-" .. name, self._ox + x, self._oy + y + h / 2 - w / 2, w)
+    self._battery_level = level
 end
 
 function ShelfView:_drawHeader(bb, title)
     local p = self.p
-    local back = (self.tab == "book")
+    local back = (self.tab == "book" or self.tab == "settings" or self.tab == "recos")
     if back then
-        self:_text(bb, "‹  " .. tr("Retour"), p(24), 0, 22, { bold = true, serif = true, vc = p(33), cap = true })
+        local label = (self.tab == "settings" and self.settings_page) and "Réglages" or "Retour"
+        self:_text(bb, "‹  " .. tr(label), p(24), 0, 22, { bold = true, serif = true, vc = p(33), cap = true })
         self:_hit(0, 0, p(260), p(66), function() self:_back() end, "back")
     else
         self:_text(bb, title, p(24), 0, 27, { bold = true, serif = true, vc = p(33), cap = true })
     end
-    -- l'heure, et l'engrenage des réglages à sa gauche ; un appui long sur l'heure ferme l'étagère
+    -- l'heure, et l'engrenage des réglages à sa gauche ; un appui long sur l'heure ferme atreader
     local fmt = Settings.get("clock24", true) and "%H:%M" or "%I:%M %p"
     local cw = self:_text(bb, os.date(fmt), self.W - p(24), 0, 22, { bold = true, align = "right", vc = p(33), cap = true })
-    local gs = p(30)
-    local bw = p(36)
+    local gs = p(34)
+    local bw = p(38)
     local bx = self.W - p(24) - cw - p(16) - bw
     self:_battery(bb, bx, math.floor(p(33) - p(9)), bw, p(18))
-    local gx = bx - p(18) - gs
-    self:_gear(bb, gx, math.floor(p(33) - gs / 2), gs)
+    local gx = bx - p(14) - gs
+    Icons.paint(bb, self.tab == "settings" and "gear-six-fill" or "gear-six", self._ox + gx, self._oy + p(33) - gs / 2, gs)
     self._gear_hit = { x = gx - p(12), w = gs + p(24) }
-    self:_hit(gx - p(12), 0, gs + p(24), p(66), function() self:_setTab("settings") end, "gear")
+    self:_hit(gx - p(12), 0, gs + p(24), p(66), function() self:_toggleSettings() end, "gear")
+    if self.tab == "settings" then self:_fill(bb, gx - p(6), p(56), gs + p(12), p(8), BLACK) end
     self:_fill(bb, 0, p(64), self.W, p(3), BLACK)
 end
 
 function ShelfView:_drawNav(bb)
     local p = self.p
+    local tabs = self:_tabs()
     local nh = p(84)
     local y0 = self.H - nh
-    local tw = math.floor(self.W / #TABS)
+    local tw = math.floor(self.W / #tabs)
     self:_fill(bb, 0, y0, self.W, nh, WHITE)
     self:_fill(bb, 0, y0, self.W, p(3), BLACK)
-    for i, t in ipairs(TABS) do
+    for i, t in ipairs(tabs) do
         local x = (i - 1) * tw
-        local w = (i == #TABS) and (self.W - x) or tw
-        local sel = (t.id == self.tab)
+        local w = (i == #tabs) and (self.W - x) or tw
+        local sel = (t.id == self.tab) or (t.id == "home" and self.tab == "recos")
         if sel then
             self:_fill(bb, x, y0 + p(3), w, nh - p(3), BLACK)
         elseif i > 1 then
@@ -667,6 +806,16 @@ function ShelfView:_drawHome(bb)
         self:_setTab("library")
     end)
 
+    if #self.books == 0 then
+        local account = self:_hasAccount()
+        self:_text(bb, account and "Aucun livre. Touche ici pour actualiser." or "Copie des livres sur la liseuse, ils apparaîtront ici.", 0, 0, 18,
+            { align = "center", width = self.W, vc = p(240), max_width = self.W - p(40) })
+        self:_hit(0, p(136), self.W, p(220), function()
+            if account then self:_actSync() else self:_reloadData(); self:_refresh() end
+        end, "empty_home")
+    elseif n == 0 then
+        self:_text(bb, "Aucun livre commencé.", 0, 0, 18, { align = "center", width = self.W, vc = p(240) })
+    end
     local cw, ch, gap = p(144), p(208), p(16)
     local cy = p(136)
     for k = 0, 3 do
@@ -680,29 +829,55 @@ function ShelfView:_drawHome(bb)
     end
 
     local ay = p(416)
-    self:_section(bb, "Chez tes abonnés", ay, "Tout voir ›", function() self:_setTab("activity") end)
-    local row_h = p(68)
-    for i = 1, 3 do
-        local a = self.activity[i]
-        if a then
-            local ry = ay + p(52) + (i - 1) * row_h
-            local av = p(42)
-            local has_pp = self:_blitImage(bb, a.avatar, p(24), ry + p(10), av, av)
-            self:_box(bb, p(24), ry + p(10), av, av, p(2), BLACK)
-            if not has_pp then
-                self:_text(bb, a.initials, p(24), 0, 15, { bold = true, align = "center", width = av, vc = ry + p(10) + av / 2 })
-            end
-            local line = a.handle .. " " .. a.verb .. " " .. a.book
-            self:_text(bb, line, p(24) + av + p(16), 0, 18,
-                { max_width = self.W - p(24) - av - p(16) - p(24) - p(130), vc = ry + p(10) + av / 2 })
-            self:_text(bb, a.when, self.W - p(24), 0, 14, { align = "right", vc = ry + p(10) + av / 2 })
-            self:_fill(bb, p(24), ry + row_h - p(2), self.W - p(48), p(1), BLACK)
-            self:_hit(0, ry, self.W, row_h, function() self:_setTab("activity") end)
-        end
+    if not self:_hasAccount() then return self:_drawRecent(bb, ay) end
+    -- recommandations : quatre par jour, un balayage montre les suivantes
+    self:_section(bb, "Recommandé pour toi", ay, "Tout voir ›", function()
+        self.scroll.recos = 0
+        self:_setTab("recos")
+    end)
+    local total = #self.recos
+    if total == 0 then
+        self:_text(bb, self.syncing and "Recherche de recommandations…" or "Touche ici pour actualiser.", 0, 0, 17,
+            { align = "center", width = self.W, vc = ay + p(150) })
+        if not self.syncing then self:_hit(0, ay + p(52), self.W, p(200), function() self:_actSync() end, "fetch_recos") end
+        return
+    end
+    self.reco_i = self.reco_i or (math.floor(os.time() / 86400) * 4) % total
+    local four = {}
+    for k = 0, math.min(4, total) - 1 do four[k + 1] = self.recos[(self.reco_i + k) % total + 1] end
+    self:_smallRow(bb, four, ay + p(56), "reco")
+end
+
+-- Quatre petites couvertures sur une ligne.
+function ShelfView:_smallRow(bb, list, y, tag)
+    local p = self.p
+    local rw, rh = p(118), p(170)
+    local rgap = math.floor((self.W - p(48) - 4 * rw) / 3)
+    for k, book in ipairs(list) do
+        local cx = p(24) + (k - 1) * (rw + rgap)
+        self:_cover(bb, book, cx, y, rw, rh, false)
+        self:_caption(bb, book, cx, y + rh + p(3), rw)
+        self:_hit(cx, y, rw, rh + p(50), function() self:_openBook(book) end, tag .. k)
     end
 end
 
--- Articles lus : cochés « Lu », puis leur fichier (et ses images) est supprimé à la prochaine ouverture.
+-- Sans compte : les derniers livres copiés sur la liseuse, pas encore commencés.
+function ShelfView:_drawRecent(bb, y)
+    self:_section(bb, "Derniers ajouts", y, "Tout voir ›", function()
+        self.lib_filter = "all"
+        self.scroll.library = 0
+        self:_setTab("library")
+    end)
+    local list = {}
+    for _, b in ipairs(self.books) do if b.status == "toread" then list[#list + 1] = b end end
+    table.sort(list, function(a, b) return (a.mtime or 0) > (b.mtime or 0) end)
+    for i = #list, 5, -1 do list[i] = nil end
+    if #list == 0 then
+        self:_text(bb, "Rien de nouveau à lire.", 0, 0, 17, { align = "center", width = self.W, vc = y + self.p(150) })
+    end
+    self:_smallRow(bb, list, y + self.p(56), "recent")
+end
+
 function ShelfView:_isRead(a)
     return a.id and Settings.get("articles_read", {})[a.id] == true
 end
@@ -739,6 +914,58 @@ function ShelfView:_purgeRead()
             os.remove(sdr)
         end
     end
+end
+
+-- Ouvre un article ; s'il n'est pas sur la liseuse, il est téléchargé d'abord.
+function ShelfView:_openArticle(a)
+    if not a.file then return self:_notify(tr("Article indisponible hors ligne") .. " : " .. a.title) end
+    local function open()
+        self:_markRead(a)
+        self:_openFile(a.file)
+    end
+    if file_exists(a.file) then return open() end
+    ShelfView.fetchArticle(a, open)
+end
+
+-- Télécharge un article, avec un message pendant l'attente, puis appelle fn. Sert aussi depuis le lecteur.
+function ShelfView.fetchArticle(a, fn)
+    local function go()
+        local msg = InfoMessage:new{ text = tr("Téléchargement de l'article…") }
+        UIManager:show(msg)
+        if UIManager.forceRePaint then UIManager:forceRePaint() end
+        UIManager:scheduleIn(0.1, function()
+            local ok, ready = pcall(function() return require("shelfui/articles").download(a, Data.cache_dir) end)
+            UIManager:close(msg)
+            if ok and ready then fn()
+            else UIManager:show(InfoMessage:new{ text = tr("Impossible de télécharger cet article."), timeout = 3 }) end
+        end)
+    end
+    if ok_net then NetworkMgr:runWhenOnline(go) else go() end
+end
+
+function ShelfView:_missingArticles()
+    local out = {}
+    for _, a in ipairs(self:_visibleArticles()) do
+        if a.file and not self:_isRead(a) and not file_exists(a.file) then out[#out + 1] = a end
+    end
+    return out
+end
+
+function ShelfView:_actDownloadAll()
+    if self.downloading then return self.downloading.stop() end
+    local list = self:_missingArticles()
+    if #list == 0 then return end
+    local function go()
+        self.downloading = require("shelfui/articles").download_all(list, Data.cache_dir,
+            function() self:_refresh() end,
+            function()
+                self.downloading = nil
+                self:_reloadData()
+                self:_refresh()
+            end)
+        self:_refresh()
+    end
+    if ok_net then NetworkMgr:runWhenOnline(go) else go() end
 end
 
 function ShelfView:_visibleArticles()
@@ -801,10 +1028,11 @@ function ShelfView:_drawScrollbar(bb, tab, top, y_nav)
     self:_fill(bb, cx - p(3), thumb_y, p(7), thumb_h, BLACK)
 end
 
-function ShelfView:_scrollBy(dir)
+-- distance : celle du doigt ; sans elle (flèches ▲ ▼), les trois quarts de l'écran.
+function ShelfView:_scrollBy(dir, distance)
     local info = self._scinfo[self.tab]
     if not info then return end
-    local step = math.floor(info.view_h * 0.75)
+    local step = math.floor(distance and math.max(self.p(60), math.min(distance, info.view_h * 0.85)) or info.view_h * 0.75)
     local cur = self.scroll[self.tab] or 0
     local target = math.max(0, math.min(cur + dir * step, info.max))
     if target ~= cur then
@@ -830,17 +1058,33 @@ function ShelfView:_drawArticles(bb)
     local p = self.p
     local list = self:_visibleArticles()
     local item_h, top = p(126), p(BAND_TOP)
-    local scroll = self:_scrollState("articles", top, #list * item_h + p(16))
+    -- ligne « à télécharger », tant qu'il manque des articles ou pendant le téléchargement
+    local missing = self.downloading and 0 or #self:_missingArticles()
+    local bar_h = (self.downloading or missing > 0) and p(58) or 0
+    local scroll = self:_scrollState("articles", top, #list * item_h + p(16) + bar_h)
     local y_nav = self.H - p(84)
+    if #list == 0 then
+        local label = self.syncing and "Récupération des articles…" or "Aucun article. Touche ici pour actualiser."
+        self:_text(bb, label, 0, 0, 18, { align = "center", width = self.W, vc = self.H / 2 })
+        if not self.syncing then self:_hit(0, top, self.W, y_nav - top, function() self:_actSync() end, "fetch_articles") end
+    end
+    if bar_h > 0 and top + bar_h - scroll > top then
+        local y = top - scroll
+        local d = self.downloading
+        local left = d and string.format(tr("Téléchargement… %d / %d"), d.done, d.total) or string.format(tr("%d à télécharger"), missing)
+        self:_text(bb, left, p(24), 0, 16, { vc = y + p(24) })
+        self:_text(bb, d and "Arrêter" or "Tout télécharger ↓", self.W - p(24), 0, 16, { bold = true, align = "right", vc = y + p(24) })
+        self:_fill(bb, p(24), y + bar_h - p(10), self.W - p(48), p(1), BLACK)
+        self:_hit(math.floor(self.W / 2), math.max(y, top), math.floor(self.W / 2), y + bar_h - math.max(y, top), function() self:_actDownloadAll() end, "download_all")
+    end
     for i, a in ipairs(list) do
-        local y = top - p(2) + (i - 1) * item_h - scroll
+        local y = top - p(2) + bar_h + (i - 1) * item_h - scroll
         if y + item_h > top and y < y_nav then
-            local tw_ = p(120)
-            if not (a.thumb and self:_blitImage(bb, a.thumb, p(24), y + p(10), tw_, p(84))) then
-                self:_fill(bb, p(24), y + p(10), tw_, p(84), Blitbuffer.Color8(a.tone))
+            local tx, tw_ = p(24), p(120)
+            if a.thumb and self:_blitImage(bb, a.thumb, tx, y + p(10), tw_, p(84)) then
+                self:_box(bb, tx, y + p(10), tw_, p(84), p(2), BLACK)
+                tx = tx + tw_ + p(16)
             end
-            self:_box(bb, p(24), y + p(10), tw_, p(84), p(2), BLACK)
-            local tx = p(24) + tw_ + p(16)
             local maxw = self.W - tx - p(24)
             local read = self:_isRead(a)
             self:_text(bb, (read and "✓ Lu · " or "") .. a.source .. " · " .. a.pub .. " · " .. a.meta, tx, y + p(6), 15,
@@ -848,17 +1092,9 @@ function ShelfView:_drawArticles(bb)
             self:_text(bb, a.title, tx, y + p(28), 20, { bold = true, max_width = maxw })
             self:_textbox(bb, a.excerpt, tx, y + p(62), maxw, p(46), 16)
             self:_fill(bb, p(24), y + item_h - p(2), self.W - p(48), p(1), BLACK)
-            local title = a.title
             local hy, hb = math.max(y, top), math.min(y + item_h, y_nav)
             self:_hit(0, hy, self.W, hb - hy, function()
-                if a.file and file_exists(a.file) then
-                    self:_markRead(a)
-                    self:_openFile(a.file)
-                elseif self:_isRead(a) then
-                    self:_notify(tr("Article déjà lu : supprimé de la liseuse"))
-                else
-                    self:_notify(tr("Article indisponible hors ligne") .. " : " .. title)
-                end
+                self:_openArticle(a)
             end)
         end
     end
@@ -947,14 +1183,13 @@ end
 
 -- Librairie -----------------------------------------------------------------
 
-function ShelfView:_drawLibrary(bb)
+-- Grille de couvertures, trois par ligne. key : onglet (défilement) ; top : bas du bandeau fixe.
+function ShelfView:_drawGrid(bb, list, key, top, draw_band)
     local p = self.p
-    local list = self:_filter(self.books, self.lib_filter)
-    local top = p(BAND_TOP)
     local cw, ch = p(150), p(216)
     local stride = ch + p(3) + p(44) + p(16)
     local rows = math.ceil(#list / 3)
-    local scroll = self:_scrollState("library", top, rows * stride + p(16))
+    local scroll = self:_scrollState(key, top, rows * stride + p(16))
     local gap = math.floor((self.W - 2 * p(24) - 3 * cw) / 2)
     local y_nav = self.H - p(84)
     for i, book in ipairs(list) do
@@ -974,7 +1209,87 @@ function ShelfView:_drawLibrary(bb)
     if #list == 0 then
         self:_text(bb, "Aucun livre ici.", p(24), top + p(30), 20)
     end
-    self:_finishScroll(bb, "library", top, function()
+    self:_finishScroll(bb, key, top, draw_band)
+end
+
+-- Premier lancement : on ne touche à KOReader qu'après ce choix.
+function ShelfView:_drawWelcome(bb)
+    local p = self.p
+    self._hits = {}
+    self:_text(bb, "Bienvenue dans atreader", p(24), 0, 30, { bold = true, serif = true, vc = p(64) })
+    local y = p(110)
+    local function para(text, size, o)
+        local w = self.W - p(48)
+        local h = self:_measure(text, w, size, o)
+        self:_textbox(bb, text, p(24), y, w, h + p(4), size, o)
+        y = y + h + p(12)
+    end
+    para("Tes livres BookHive, tes articles et ta liseuse au même endroit.", 18)
+    para("L'interface d'atreader change ceci dans KOReader :", 18, { bold = true })
+    para("•  les menus pendant la lecture, remplacés par une barre simple\n•  les icônes, les marges et la ligne du bas\n•  l'écran de veille : la couverture du livre en cours", 17)
+    para("Tu peux garder KOReader tel quel et n'utiliser que les pages d'atreader. Chaque changement se coupe séparément, et « Restaurer KOReader » remet tout comme avant : Réglages > Système.", 17)
+    local h, by = p(62), self.H - p(170)
+    self:_fill(bb, p(24), by, self.W - p(48), h, BLACK)
+    self:_text(bb, "Utiliser l'interface d'atreader", p(24), 0, 20, { bold = true, align = "center", width = self.W - p(48), vc = by + h / 2, color = WHITE })
+    self:_hit(p(24), by, self.W - p(48), h, function() self:_choose("full") end, "setup_full")
+    by = by + h + p(14)
+    self:_box(bb, p(24), by, self.W - p(48), h, p(2), BLACK)
+    self:_text(bb, "Garder KOReader tel quel", p(24), 0, 20, { align = "center", width = self.W - p(48), vc = by + h / 2 })
+    self:_hit(p(24), by, self.W - p(48), h, function() self:_choose("light") end, "setup_light")
+end
+
+function ShelfView:_choose(setup)
+    Settings.set("setup", setup)
+    Settings.apply_all()
+    self:_applySleep()
+    self.tab = "home"
+    self:_reloadData()
+    self:_completeLibrary()
+    self:_refresh()
+    self:_modal("Ajouter ton compte atproto ? C'est facultatif : il sert à BookHive, aux articles et aux recommandations.", {
+        { text = "Continuer sans compte" },
+        { text = "Ajouter mon compte", fn = function()
+            self.settings_prev = "home"
+            self.tab = "settings"
+            self:_openSettings("account")
+        end },
+    })
+end
+
+-- Titres et couvertures des livres de la liseuse, en arrière-plan.
+function ShelfView:_completeLibrary()
+    if not on_reader or Settings.get("setup") == nil then return end
+    Library.complete(self.local_books or {}, function()
+        if UIManager:isWidgetShown(self) then
+            self:_loadBooks()
+            self:_refresh()
+        end
+    end)
+end
+
+function ShelfView:_actRestore()
+    self:_modal("Remettre KOReader comme avant atreader ? Tes livres et ton compte ne sont pas touchés. atreader restera dans le menu Outils de KOReader.", {
+        { text = "Restaurer et relancer", fn = function() Settings.restore_koreader(); UIManager:askForRestart() end },
+        { text = "Annuler" },
+    })
+end
+
+function ShelfView:_drawLibrary(bb)
+    local p = self.p
+    local list
+    if self.lib_filter == "all" then
+        list = {}
+        for _, b in ipairs(self.books) do if not b.no_file then list[#list + 1] = b end end
+    else
+        list = self:_filter(self.books, self.lib_filter)
+        if self.lib_filter == "toread" then      -- ceux qu'on peut ouvrir d'abord
+            local with, without = {}, {}
+            for _, b in ipairs(list) do table.insert(b.no_file and without or with, b) end
+            for _, b in ipairs(without) do with[#with + 1] = b end
+            list = with
+        end
+    end
+    self:_drawGrid(bb, list, "library", p(BAND_TOP), function()
         self:_drawHeader(bb, "Librairie")
         local chips = self:_nonEmpty(LIB_FILTERS, self.books, "status")
         self:_chips(bb, chips, self.lib_filter, p(83), function(id)
@@ -985,7 +1300,9 @@ function ShelfView:_drawLibrary(bb)
     end)
 end
 
--- Fiche livre -----------------------------------------------------------------
+function ShelfView:_drawRecos(bb)
+    self:_drawGrid(bb, self.recos, "recos", self.p(74), function() self:_drawHeader(bb, "Recommandé pour toi") end)
+end
 
 function ShelfView:_measure(str, w, size, o)
     o = o or {}
@@ -1004,6 +1321,48 @@ local function status_label(book)
         return tr("À lire")
     end
     return tr("Pas dans ta librairie")
+end
+
+-- « À lire » : plein tant que le livre n'est pas dans ta liste BookHive, coché ensuite.
+function ShelfView:_toReadButton(bb, sh, x, y, w, h, top)
+    local p = self.p
+    local on = sh.in_library
+    local icon = p(20)
+    local bw = math.min(w, self:_textw("À lire", 18, true) + icon + p(52))
+    if on then self:_box(bb, x, y, bw, h, p(2), BLACK) else self:_fill(bb, x, y, bw, h, BLACK) end
+    Icons.paint(bb, on and "check" or "plus", self._ox + x + p(18), self._oy + y + (h - icon) / 2, icon, not on)
+    self:_text(bb, "À lire", x + p(18) + icon + p(10), 0, 18, { bold = true, vc = y + h / 2, color = on and BLACK or WHITE })
+    local y_nav = self.H - p(84)
+    local hy, hb = math.max(y, top), math.min(y + h, y_nav)
+    if hb > hy then self:_hit(x, hy, bw, hb - hy, function() self:_toggleToRead(sh) end, "to_read") end
+end
+
+function ShelfView:_toggleToRead(sh)
+    if not require("shelfui/margin").ready() then
+        self:_notify(tr("Connecte d'abord ton compte atproto : Réglages > Comptes."))
+        return
+    end
+    if not sh.in_library then return self:_setToRead(sh, true) end
+    self:_modal("Retirer ce livre de ta liste à lire ?", {
+        { text = "Retirer", fn = function() self:_setToRead(sh, false) end },
+        { text = "Annuler" },
+    })
+end
+
+-- S'affiche tout de suite ; part vers BookHive en arrière-plan, ou au retour du Wi-Fi.
+function ShelfView:_setToRead(sh, add)
+    local Outbox = require("shelfui/outbox")
+    local b, now = sh.book, os.time()
+    local item = { kind = add and "book_add" or "book_remove", key = "book:" .. b.id, hiveId = b.id, at = now }
+    if add then item.rkey, item.title, item.author = Outbox.tid(now), b.title, b.author or (sh.detail and sh.detail.author) or "" end
+    Outbox.add(item)
+    Sync.cache_book(Data.cache_dir, { hiveId = b.id, title = b.title, author = item.author, status = "toread", progress = 0, updated = now }, not add)
+    Data.reload_cache()
+    self:_reloadData()
+    sh.in_library = add
+    b.status = add and "toread" or nil
+    self:_refresh()
+    Outbox.flush()
 end
 
 function ShelfView:_drawBook(bb)
@@ -1039,7 +1398,10 @@ function ShelfView:_drawBook(bb)
         if d.pages then parts[#parts + 1] = tostring(d.pages) .. " p." end
         if #parts > 0 then col_add(table.concat(parts, " · "), 15, nil) end
     end
-    col_add(sh.in_library and status_label(b) or tr("Pas dans ta librairie"), 16, { bold = true })
+    local to_read = b.id and (not sh.in_library or b.status == "toread")
+    if not to_read then
+        col_add(sh.in_library and status_label(b) or tr("Pas dans ta librairie"), 16, { bold = true })
+    end
     local col_h = 0
     for _, c in ipairs(col) do col_h = col_h + c.h + c.gap end
     add(math.max(ch_, col_h) + p(22), function(y)
@@ -1055,6 +1417,11 @@ function ShelfView:_drawBook(bb)
         local text = table.concat(d.genres, " · ")
         local h = self:_measure(text, xr - x0, 15)
         add(h + p(20), function(y) self:_textbox(bb, text, x0, y, xr - x0, h + p(2), 15) end)
+    end
+
+    -- « À lire », juste au-dessus de la description
+    if to_read then
+        add(p(46) + p(24), function(y) self:_toReadButton(bb, sh, x0, y, xr - x0, p(46), top) end)
     end
 
     if d and d.description and d.description ~= "" then
@@ -1104,37 +1471,17 @@ end
 -- Réglages --------------------------------------------------------------------
 
 -- Français = clavier AZERTY, English = QWERTY ; les touches s'inversent brièvement à l'appui.
+-- Clavier français ou anglais, seulement si tu as choisi la langue d'atreader (sinon on garde celui de KOReader).
 function ShelfView:_applyKeyboard()
-    local gs = G_reader_settings
-    if not (gs and gs.saveSetting) then return end
-    local layout = (Settings.get("lang", "fr") == "en") and "en" or "fr"
-    gs:saveSetting("keyboard_layout", layout)
-    gs:saveSetting("keyboard_layout_default", layout)
-    gs:saveSetting("flash_keyboard", true)
-    gs:saveSetting("keyboard_key_border", true)
-    gs:saveSetting("keyboard_key_bold", true)
-end
-
--- La Kindle Basic (MediaTek) rafraîchit trop vite pour qu'on voie la touche s'inverser :
--- on laisse l'écran afficher l'inversion un instant avant de la relâcher.
-function ShelfView:_patchKeys(dlg)
-    pcall(function()
-        local kb = dlg._input_widget and dlg._input_widget.keyboard
-        local key = kb and kb.layout and kb.layout[1] and kb.layout[1][1]
-        local mt = key and getmetatable(key)
-        local VK = mt and mt.__index
-        if type(VK) == "table" and VK.update_keyboard and not VK._shelfui_patched then
-            local orig = VK.update_keyboard
-            VK.update_keyboard = function(self_, want_flash, want_a2)
-                orig(self_, want_flash, want_a2)
-                if not want_flash then
-                    UIManager:forceRePaint()
-                    UIManager:yieldToEPDC(70000)
-                end
-            end
-            VK._shelfui_patched = true
-        end
-    end)
+    if not Settings.use("keyboard") then return end
+    if Settings.get("lang") then
+        local layout = Settings.lang()
+        Settings.ko_set("keyboard", "keyboard_layout", layout)
+        Settings.ko_set("keyboard", "keyboard_layout_default", layout)
+    end
+    Settings.ko_set("keyboard", "flash_keyboard", true)
+    Settings.ko_set("keyboard", "keyboard_key_border", true)
+    Settings.ko_set("keyboard", "keyboard_key_bold", true)
 end
 
 function ShelfView:_ask(title, value, password, hint, on_ok)
@@ -1155,16 +1502,15 @@ function ShelfView:_ask(title, value, password, hint, on_ok)
     }
     UIManager:show(dlg)
     if dlg.onShowKeyboard then dlg:onShowKeyboard() end
-    self:_patchKeys(dlg)
 end
 
 function ShelfView:_actHandle()
     self:_ask("Identifiant (handle)", Settings.get("handle", ""), false, nil, function(v)
         v = (v or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@", "")
         if v ~= Settings.get("handle", "") then
+            require("shelfui/session").close()
             Settings.set("handle", v)
-            Settings.set("connected", false)
-            Settings.set("app_password", nil)
+            self:_reloadData()
         end
         self:_refresh()
     end)
@@ -1185,11 +1531,10 @@ function ShelfView:_modal(title, buttons)
 end
 
 function ShelfView:_actLogin()
-    if Settings.get("connected", false) then
+    if require("shelfui/session").ready() then
         self:_modal("Compte connecté : @" .. Settings.get("handle", ""), {
             { text = "Se déconnecter", fn = function()
-                Settings.set("connected", false)
-                Settings.set("app_password", nil)
+                require("shelfui/session").close()
                 self:_refresh()
             end },
             { text = "Annuler" },
@@ -1206,10 +1551,7 @@ function ShelfView:_actLogin()
         function(pw)
             if not pw or pw == "" then return end
             local function go()
-                local ok = Sync.login(handle, pw)
-                if ok then
-                    Settings.set("connected", true)
-                    Settings.set("app_password", pw)
+                if require("shelfui/session").login(handle, pw) then
                     self:_notify(tr("Connexion réussie"))
                 else
                     self:_notify(tr("Connexion refusée"))
@@ -1218,6 +1560,17 @@ function ShelfView:_actLogin()
             end
             if ok_net then NetworkMgr:runWhenOnline(go) else go() end
         end)
+end
+
+-- 30 jours, 7, 1, puis de nouveau sans limite. Une durée déjà dépassée déconnecte tout de suite.
+function ShelfView:_actSessionDays()
+    local Session = require("shelfui/session")
+    local cur, list = Settings.get("session_days", 0), Session.DURATIONS
+    local nxt = list[1]
+    for i, d in ipairs(list) do if d == cur then nxt = list[i % #list + 1] end end
+    Settings.set("session_days", nxt)
+    Session.maintain()
+    self:_refresh()
 end
 
 function ShelfView:_actSync()
@@ -1231,16 +1584,66 @@ function ShelfView:_actSync()
     if ok_net then NetworkMgr:runWhenOnline(go) else go() end
 end
 
+-- À l'ouverture d'atreader, en arrière-plan : relit tes livres et leur avancement (deux ou trois requêtes),
+-- au plus toutes les deux minutes et seulement si le Wi-Fi est déjà actif.
+local last_books_refresh = 0
+function ShelfView:_refreshBooks()
+    local info = Data.cache_info()
+    if self.syncing or not (info and info.did and info.pds) or os.time() - last_books_refresh < 120 then return end
+    if not require("shelfui/progress").online() then return end
+    last_books_refresh = os.time()
+    local poll = require("shelfui/articles").pool({ 1 }, 1, 25, Data.cache_dir .. "/.books_",
+        function() return Sync.read_books(info.pds, info.did) end,
+        function(_, books)
+            if not books or #books == 0 or self.syncing then return end
+            if Sync.save_books(Data.cache_dir, books) then
+                Data.reload_cache()
+                self:_reloadData()
+                if UIManager.isWidgetShown and UIManager:isWidgetShown(self) then self:_refresh() end
+            end
+        end)
+    local function tick()
+        if poll() then UIManager:scheduleIn(0.5, tick) else self:_refreshRecos() end
+    end
+    tick()
+end
+
+local function reco_language() return Settings.lang() == "en" and "English" or "French" end
+
+-- Ta bibliothèque a changé (ou une semaine est passée) : nouvelles recommandations en arrière-plan.
+-- Les précédentes restent affichées en attendant.
+function ShelfView:_refreshRecos()
+    if self.syncing then return end
+    local job = Sync.new_reco_job(Data.cache_dir, { language = reco_language(), on_saved = function() self:_onSaved() end })
+    if not job then return end
+    local function tick()
+        if self.syncing then return end
+        local more = job:step()
+        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) end
+    end
+    tick()
+end
+
+-- Chaque partie s'affiche dès qu'elle est prête, sans attendre la fin.
+function ShelfView:_onSaved()
+    Data.reload_cache()
+    self:_reloadData()
+    if UIManager.isWidgetShown and UIManager:isWidgetShown(self) then self:_refresh() end
+end
+
 function ShelfView:_startSync(handle)
     self.syncing = { done = 0, total = 1 }
     local job = Sync.new_job(handle, Data.cache_dir, {
-        on_progress = function(done, total)
-            if self.syncing then self.syncing.done, self.syncing.total = done, total end
+        on_saved = function() self:_onSaved() end,
+        language = reco_language(),
+        on_progress = function(done, total, label)
+            if self.syncing then self.syncing.done, self.syncing.total, self.syncing.label = done, total, label end
         end,
         on_done = function(ok, err)
             self.syncing = nil
             if ok then
                 Settings.set("last_sync", os.time())
+                UIManager:scheduleIn(3, function() self:_proposeProgress() end)
                 Data.reload_cache()
                 self:_reloadData()
                 self:_notify(tr("Synchronisation terminée"))
@@ -1256,7 +1659,7 @@ function ShelfView:_startSync(handle)
         local more = job:step()
         n = n + 1
         if n % 4 == 0 and more then self:_refresh() end
-        if more then UIManager:scheduleIn(0.05, tick) end
+        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) end
     end
     self:_refresh()
     UIManager:scheduleIn(0.1, tick)
@@ -1268,16 +1671,8 @@ function ShelfView:_configureBookHive(password)
     local handle = Settings.get("handle", "")
     local ui = self.ui
     local done = false
-    local ok_sha, sha2 = pcall(require, "ffi/sha2")
-    local ks = ui and ui.kosync
-    if ks and ks.settings and ok_sha then
-        ks.settings.custom_server = "https://bookhive.buzz/kosync"
-        ks.settings.username = handle
-        ks.settings.userkey = sha2.md5(password)
-        if ks.settings_obj then
-            ks.settings_obj:saveSetting("settings", ks.settings)
-            ks.settings_obj:flush()
-        end
+    if require("shelfui/progress").configure(ui, handle, password) then
+        Settings.set("kosync_ready", true)
         done = true
     end
     local op = ui and ui.opds
@@ -1306,14 +1701,8 @@ end
 
 function ShelfView:_unconfigureBookHive()
     local ui = self.ui
-    local ks = ui and ui.kosync
-    if ks and ks.settings then
-        ks.settings.username, ks.settings.userkey, ks.settings.custom_server = nil, nil, nil
-        if ks.settings_obj then
-            ks.settings_obj:saveSetting("settings", ks.settings)
-            ks.settings_obj:flush()
-        end
-    end
+    require("shelfui/progress").unconfigure(ui)
+    Settings.set("kosync_ready", false)
     local op = ui and ui.opds
     if op and op.loadSettings then
         op:loadSettings()
@@ -1353,30 +1742,52 @@ function ShelfView:_askBookHive()
 end
 
 function ShelfView:_actLang()
-    Settings.set("lang", Settings.get("lang", "fr") == "fr" and "en" or "fr")
-    I18N.set(Settings.get("lang", "fr"))
+    Settings.set("lang", Settings.lang() == "fr" and "en" or "fr")
+    I18N.set(Settings.lang())
     self:_applyKeyboard()
     self:_reloadData()
     self:_refresh()
 end
 
--- Écran de veille : couverture du dernier livre ouvert (aussi depuis l'étagère), sans message.
+-- Écran de veille : couverture du dernier livre ouvert (aussi depuis atreader), sans message.
+function ShelfView:_sleepCover()
+    return Settings.get("sleep_cover", Settings.get("setup") == "full")
+end
+
 function ShelfView:_applySleep()
-    local gs = G_reader_settings
-    if not (gs and gs.saveSetting) then return end
-    if Settings.get("sleep_cover", true) then
-        gs:saveSetting("screensaver_type", "cover")
-        gs:saveSetting("screensaver_show_message", false)
-        gs:saveSetting("screensaver_hide_cover_in_filemanager", false)
-    elseif gs:readSetting("screensaver_type") == "cover" then
-        gs:saveSetting("screensaver_type", "disable")
+    if self:_sleepCover() then
+        Settings.ko_set("sleep", "screensaver_type", "cover")
+        Settings.ko_set("sleep", "screensaver_show_message", false)
+        Settings.ko_set("sleep", "screensaver_hide_cover_in_filemanager", false)
+    else
+        Settings.ko_restore("sleep")
     end
 end
 
 function ShelfView:_actSleep()
-    Settings.set("sleep_cover", not Settings.get("sleep_cover", true))
+    Settings.set("sleep_cover", not self:_sleepCover())
     self:_applySleep()
     self:_refresh()
+end
+
+function ShelfView:_actProgress()
+    local on = require("shelfui/progress").enabled()
+    if not on and not require("shelfui/session").ready() then
+        self:_modal("Connecte d'abord ton compte atproto (Connexion).", { { text = "OK" } })
+        return
+    end
+    Settings.set("progress_sync", not on)
+    self:_refresh()
+end
+
+-- Proposé une seule fois, quand un livre BookHive est en cours.
+function ShelfView:_proposeProgress()
+    if not (on_reader and self.tab == "home" and UIManager:isWidgetShown(self)) then return end
+    if not require("shelfui/progress").should_ask(self.books) then return end
+    self:_modal("Synchroniser ta progression de lecture avec BookHive ? Elle est envoyée quand tu fermes un livre, et visible publiquement sur ton compte.", {
+        { text = "Synchroniser", fn = function() Settings.set("progress_sync", true) end },
+        { text = "Non merci", fn = function() Settings.set("progress_sync", false) end },
+    })
 end
 
 function ShelfView:_actSemble()
@@ -1386,7 +1797,7 @@ function ShelfView:_actSemble()
         self:_refresh()
         return
     end
-    if not Settings.get("connected", false) then
+    if not require("shelfui/session").ready() then
         self:_modal("Connecte d'abord ton compte atproto (Connexion).", { { text = "OK" } })
         return
     end
@@ -1406,57 +1817,316 @@ function ShelfView:_actClock()
     self:_refresh()
 end
 
-function ShelfView:_settingsRows()
-    local handle = Settings.get("handle", "")
-    local last = Settings.get("last_sync")
-    local sync_val
-    if self.syncing then
-        sync_val = string.format("%d / %d", self.syncing.done, self.syncing.total)
-    elseif last then
-        sync_val = Data.relative(last)
-    else
-        sync_val = "Jamais"
+-- Wi-Fi, lumière, catalogue, arrêt : ce qu'on ne trouvait que dans les menus de KOReader.
+function ShelfView:_wifiOn()
+    if not ok_net then return false end
+    local ok, on = pcall(function() return NetworkMgr:isWifiOn() end)
+    return ok and on or false
+end
+
+-- Relevé à l'ouverture de la page Réseau et après chaque action (pas à chaque affichage).
+function ShelfView:_readNetwork()
+    local n = { on = self:_wifiOn() }
+    if n.on then
+        pcall(function()
+            local cur = NetworkMgr:getCurrentNetwork()
+            n.ssid = cur and cur.ssid
+        end)
+        pcall(function()
+            local iface = NetworkMgr:getNetworkInterfaceName() or "wlan0"
+            local f = iface:match("^[%w%-_.]+$") and io.popen("ifconfig " .. iface .. " 2>/dev/null")
+            if f then
+                n.ip = f:read("*a"):match("inet%s+a?d?d?r?:?([%d%.]+)")
+                f:close()
+            end
+        end)
     end
-    local function onoff(v) return v and "Oui" or "Non" end
-    return {
-        { kind = "section", label = "Compte atproto" },
-        { tag = "handle", label = "Identifiant (handle)", value = handle ~= "" and handle or "Non défini",
-          fn = function() self:_actHandle() end },
-        { tag = "login", label = "Connexion", value = Settings.get("connected", false) and "Connecté" or "Non connecté",
-          hint = "Crée un mot de passe d'application dans les réglages de ton compte, pas ton vrai mot de passe.",
-          fn = function() self:_actLogin() end },
-        { kind = "section", label = "Synchronisation" },
-        { tag = "sync", label = "Actualiser maintenant", value = sync_val, fn = function() self:_actSync() end },
-        { tag = "bookhive", label = "Lecteur BookHive (KOSync + OPDS)",
-          value = Settings.get("bookhive_configured", false) and "Configuré" or "Non configuré",
-          hint = "Tu le trouves sur bookhive.buzz, dans les réglages de synchro.",
-          fn = function() self:_actBookHive() end },
-        { kind = "section", label = "Application" },
-        { tag = "lang", label = "Langue", value = Settings.get("lang", "fr") == "fr" and "Français" or "English",
-          fn = function() self:_actLang() end },
-        { tag = "autostart", label = "Ouvrir au démarrage", value = onoff(Settings.autostart()),
-          fn = function() self:_actAutostart() end },
-        { tag = "sleep", label = "Couverture en veille", value = onoff(Settings.get("sleep_cover", true)),
-          fn = function() self:_actSleep() end },
-        { tag = "semble", label = "Surlignages sur atproto",
-          value = Settings.get("semble_publish", false) and "Semble" or "Désactivé",
-          hint = "Facultatif, désactivé par défaut. Publie chaque surlignage en public sur ton compte (Wi-Fi requis).",
-          fn = function() self:_actSemble() end },
-        { tag = "clock", label = "Format de l'heure", value = Settings.get("clock24", true) and "24 heures" or "12 heures",
-          fn = function() self:_actClock() end },
-        { kind = "note", label = "Un appui long sur l'heure ferme l'étagère." },
-    }
+    self.net = n
+end
+
+function ShelfView:_networkChanged()
+    self:_readNetwork()
+    self:_refresh()
+    -- la Kindle se connecte en arrière-plan : on relit un peu plus tard
+    UIManager:scheduleIn(6, function()
+        if self.tab == "settings" and self.settings_page == "network" then self:_readNetwork(); self:_refresh() end
+    end)
+end
+
+function ShelfView:_actWifi()
+    if not ok_net then return end
+    local function done() self:_networkChanged() end
+    if self:_wifiOn() then NetworkMgr:toggleWifiOff(done, true) else NetworkMgr:toggleWifiOn(done, false, true) end
+    done()
+end
+
+function ShelfView:_actChooseNetwork()
+    if not ok_net then return end
+    if not self:_wifiOn() then return self:_actWifi() end
+    NetworkMgr.wifi_toggle_long_press = true       -- montre la liste même si on est déjà connecté
+    NetworkMgr:reconnectOrShowNetworkMenu(function() self:_networkChanged() end, true)
+end
+
+function ShelfView:_actTestNetwork()
+    local msg = InfoMessage:new{ text = tr("Test de la connexion…") }
+    UIManager:show(msg)
+    if UIManager.forceRePaint then UIManager:forceRePaint() end
+    UIManager:scheduleIn(0.1, function()
+        local start = os.time()
+        local ok = pcall(function() require("shelfui/articles").fetch("https://bookhive.buzz/xrpc/buzz.bookhive.searchBooks?q=a&limit=1", 8) end)
+        UIManager:close(msg)
+        self:_notify(tr(ok and (os.time() - start > 4 and "Internet fonctionne, mais la connexion est lente." or "Internet fonctionne.")
+            or (self:_wifiOn() and "Wi-Fi actif, mais pas d'accès à Internet." or "Le Wi-Fi est coupé.")))
+        self:_networkChanged()
+    end)
+end
+
+function ShelfView:_actRestoreWifi()
+    G_reader_settings:saveSetting("auto_restore_wifi", not G_reader_settings:isTrue("auto_restore_wifi"))
+    self:_refresh()
+end
+
+function ShelfView:_light()
+    if Device.hasFrontlight and Device:hasFrontlight() then return Device:getPowerDevice() end
+end
+
+function ShelfView:_shiftLight(d)
+    local pd = self:_light()
+    if not pd then return end
+    local v = pd:isFrontlightOn() and pd:frontlightIntensity() or pd.fl_min
+    pd:setIntensity(math.max(pd.fl_min, math.min(pd.fl_max, v + d)))
+    self:_refresh()
+end
+
+function ShelfView:_actCatalog()
+    local op = self.ui and self.ui.opds
+    if not (op and op.onShowOPDSCatalog) then return end
+    if not Settings.get("bookhive_configured", false) then return self:_actBookHive() end
+    op:onShowOPDSCatalog()
+end
+
+function ShelfView:_actPower()
+    self:_modal("Redémarrer ou éteindre", {
+        { text = "Relancer KOReader (rapide)", fn = function() UIManager:askForRestart() end },
+        { text = "Redémarrer la liseuse", fn = function() UIManager:askForReboot() end },
+        { text = "Éteindre", fn = function() UIManager:askForPowerOff() end },
+        { text = "Annuler" },
+    })
+end
+
+function ShelfView:_actAdvanced()
+    Settings.set("advanced", not Settings.get("advanced", false))
+    self:_refresh()
+end
+
+local SYNC_LABELS = { genres = "Recommandations", recommandations = "Recommandations", abonnements = "Articles", flux = "Articles", tri = "Articles", article = "Articles", articles = "Articles" }
+
+local SETTINGS_PAGES = {
+    { id = "network", label = "Réseau" },
+    { id = "display", label = "Affichage" },
+    { id = "content", label = "Lecture" },
+    { id = "account", label = "Comptes" },
+    { id = "general", label = "Langue et heure" },
+    { id = "system", label = "Système" },
+}
+-- sous-page de Système
+local INTEGRATION = { id = "integration", label = "Intégration à KOReader", icon = "system" }
+
+function ShelfView:_openSettings(id)
+    self.settings_page = id
+    self.scroll.settings = 0
+    if id == "network" then self:_readNetwork() end
+    if id == "system" then
+        self.free_space = nil
+        pcall(function()
+            local f = io.popen("df -k '" .. Data.cache_dir .. "' 2>/dev/null")
+            local kb = f and f:read("*a"):match("%d+%s+%d+%s+(%d+)%s+%d+%%")
+            if f then f:close() end
+            if kb then self.free_space = string.format("%.1f", tonumber(kb) / 1048576):gsub("%.", I18N.lang == "fr" and "," or ".") end
+        end)
+    end
+    self:_refresh()
+end
+
+function ShelfView:_syncValue()
+    if self.syncing then
+        local step = SYNC_LABELS[self.syncing.label] or "Livres"
+        return string.format("%s… %d %%", tr(step), math.floor(100 * self.syncing.done / math.max(1, self.syncing.total)))
+    end
+    local last = Settings.get("last_sync")
+    return last and Data.relative(last) or "Jamais"
+end
+
+-- L'état en un coup d'œil, sous chaque icône.
+function ShelfView:_pageSummary(id)
+    if id == "network" then return self:_wifiOn() and "Wi-Fi activé" or "Wi-Fi coupé"
+    elseif id == "display" then return Settings.dark() and "Mode sombre" or "Mode clair"
+    elseif id == "content" then
+        if not self:_hasAccount() then return "Catalogues de livres" end
+        local last = Settings.get("last_sync")
+        if self.syncing or not last then return self.syncing and self:_syncValue() or "Jamais actualisé" end
+        return string.format(tr("Actualisé %s"), Data.relative(last))
+    elseif id == "account" then
+        local h = Settings.get("handle", "")
+        return h ~= "" and ("@" .. h) or "Facultatif"
+    elseif id == "general" then return Settings.lang() == "fr" and "Français" or "English"
+    else return Settings.get("advanced", false) and "Mode avancé" or "Redémarrer, infos" end
+end
+
+function ShelfView:_settingsRows()
+    local page = self.settings_page
+    local advanced = Settings.get("advanced", false)
+    local rows = {}
+    local function add(r) rows[#rows + 1] = r end
+    for _, pg in ipairs(SETTINGS_PAGES) do
+        if pg.id == page then add{ kind = "title", label = pg.label, icon = pg.id } end
+    end
+    if page == "integration" then
+        add{ kind = "title", label = INTEGRATION.label, icon = INTEGRATION.icon }
+        for _, part in ipairs(Settings.PARTS) do
+            add{ kind = "toggle", tag = "use_" .. part.id, label = part.label, hint = part.hint, on = Settings.use(part.id), fn = function()
+                Settings.set_part(part.id, not Settings.use(part.id))
+                self.needs_restart = true
+                self:_refresh()
+            end }
+        end
+        add{ tag = "restore", label = "Restaurer KOReader", value = "›", hint = "Remet les menus, icônes et réglages d'avant atreader.",
+             fn = function() self:_actRestore() end }
+    end
+    if page == "network" then
+        local n = self.net or {}
+        add{ kind = "toggle", tag = "wifi", label = "Wi-Fi", on = self:_wifiOn(), fn = function() self:_actWifi() end }
+        add{ tag = "wifi_choose", label = "Réseau", value = (n.ssid or (n.on and "Non connecté" or "Choisir")) .. " ›", fn = function() self:_actChooseNetwork() end }
+        local waiting = require("shelfui/outbox").count()
+        if waiting > 0 then
+            add{ tag = "outbox", label = "À envoyer", value = string.format("%d ›", waiting),
+                 hint = "Fait sans Wi-Fi. Partira tout seul au retour du réseau, avec la date d'origine.",
+                 fn = function() require("shelfui/outbox").flush(); self:_networkChanged() end }
+        end
+        if n.ip then add{ label = "Adresse IP", value = n.ip } end
+        add{ tag = "wifi_test", label = "Tester la connexion", value = "›", fn = function() self:_actTestNetwork() end }
+        if Device.hasWifiRestore and Device:hasWifiRestore() then
+            add{ kind = "toggle", tag = "wifi_restore", label = "Reconnecter au réveil", on = G_reader_settings:isTrue("auto_restore_wifi"),
+                 hint = "Réactive le Wi-Fi à la sortie de veille s'il était actif.", fn = function() self:_actRestoreWifi() end }
+        end
+        local ssh = self.ui and self.ui.SSH
+        if advanced and ssh and ssh.onToggleSSHServer then
+            add{ kind = "toggle", tag = "ssh", label = "Accès à distance (SSH)", on = ssh:isRunning() and true or false,
+                 fn = function() ssh:onToggleSSHServer(); self:_refresh() end }
+        end
+    elseif page == "display" then
+        local pd = self:_light()
+        if pd then
+            local v = pd:isFrontlightOn() and pd:frontlightIntensity() or pd.fl_min
+            add{ kind = "stepper", tag = "light", label = "Lumière", value = tostring(v), shift = function(d) self:_shiftLight(d) end }
+        end
+        add{ kind = "toggle", tag = "dark", label = "Mode sombre", on = Settings.dark(), fn = function() Settings.toggle_dark(self.ui) end }
+        local n = Settings.cleaning()
+        add{ tag = "cleaning", label = "Nettoyer l'écran", value = n == 1 and "À chaque page" or string.format(tr("Toutes les %d pages"), n),
+             hint = "Efface les traces des pages précédentes. Plus souvent : plus net, mais l'écran clignote.",
+             fn = function() Settings.next_cleaning(); self:_refresh() end }
+        add{ kind = "toggle", tag = "sleep", label = "Couverture en veille", on = self:_sleepCover(),
+             hint = "Affiche la couverture du livre en cours quand la liseuse est en veille.", fn = function() self:_actSleep() end }
+    elseif page == "content" then
+        if not self:_hasAccount() then
+            if self.ui and self.ui.opds then
+                add{ tag = "catalog", label = "Catalogues de livres", value = "›", hint = "Livres libres de droits et catalogues OPDS de KOReader (Wi-Fi requis).",
+                     fn = function() self.ui.opds:onShowOPDSCatalog() end }
+            end
+            add{ kind = "note", label = "Avec un compte atproto : BookHive, articles et recommandations." }
+            return rows
+        end
+        add{ tag = "sync", label = "Actualiser maintenant", value = self:_syncValue(),
+             hint = "Livres, progression, activité et liste des articles.", fn = function() self:_actSync() end }
+        if self.ui and self.ui.opds then
+            add{ tag = "catalog", label = "Télécharger un livre", value = "BookHive ›", fn = function() self:_actCatalog() end }
+        end
+        add{ kind = "toggle", tag = "progress", label = "Synchroniser la progression", on = require("shelfui/progress").enabled(),
+             hint = "Ton avancement est envoyé sur ton compte quand tu fermes un livre de ta bibliothèque BookHive. Il est public.",
+             fn = function() self:_actProgress() end }
+        add{ kind = "toggle", tag = "semble", label = "Surlignages sur atproto", on = Settings.get("semble_publish", false),
+             hint = "Facultatif, désactivé par défaut. Publie chaque surlignage en public sur ton compte (Wi-Fi requis).",
+             fn = function() self:_actSemble() end }
+    elseif page == "account" then
+        local handle = Settings.get("handle", "")
+        add{ tag = "handle", label = "Identifiant (handle)", value = handle ~= "" and handle or "Non défini", fn = function() self:_actHandle() end }
+        add{ tag = "login", label = "Compte atproto", value = require("shelfui/session").ready() and "Connecté" or "Non connecté",
+             hint = "Ton mot de passe d'application sert à te connecter, il n'est pas gardé sur la liseuse.", fn = function() self:_actLogin() end }
+        local days = Settings.get("session_days", 0)
+        add{ tag = "session", label = "Rester connecté", value = days == 0 and "Jusqu'à la déconnexion" or days == 1 and "1 jour" or days == 7 and "1 semaine" or "1 mois",
+             fn = function() self:_actSessionDays() end }
+        add{ tag = "bookhive", label = "BookHive", value = Settings.get("bookhive_configured", false) and "Configuré" or "Non configuré",
+             hint = "Synchronise ta progression et donne accès à tes livres. KOReader garde ce mot de passe en clair.", fn = function() self:_actBookHive() end }
+    elseif page == "general" then
+        add{ tag = "lang", label = "Langue", value = Settings.lang() == "fr" and "Français" or "English", fn = function() self:_actLang() end }
+        add{ tag = "clock", label = "Format de l'heure", value = Settings.get("clock24", true) and "24 heures" or "12 heures", fn = function() self:_actClock() end }
+    elseif page == "system" then
+        add{ tag = "integration", label = INTEGRATION.label, value = "›", fn = function() self:_openSettings("integration") end }
+        add{ tag = "power", label = "Redémarrer ou éteindre", value = "›", fn = function() self:_actPower() end }
+        add{ tag = "quit", label = (Device.isKindle and Device:isKindle()) and "Retourner à la Kindle" or "Quitter KOReader", value = "›", fn = function() self:_exitToKindle() end }
+        local level, charging = self:_batteryState()
+        add{ label = "Batterie", value = string.format("%d %%", level) .. (charging and (" · " .. tr("en charge")) or "") }
+        if self.free_space then add{ label = "Espace libre", value = self.free_space .. (I18N.lang == "fr" and " Go" or " GB") } end
+        local ok, Version = pcall(require, "version")
+        if ok and Version.getShortVersion then add{ label = "Version de KOReader", value = Version:getShortVersion() } end
+        add{ kind = "toggle", tag = "advanced", label = "Mode avancé", on = advanced,
+             hint = "Affiche les menus d'origine de KOReader et quelques réglages techniques.", fn = function() self:_actAdvanced() end }
+        if advanced then
+            if self.ui and self.ui.menu and self.ui.menu.onShowMenu then
+                add{ tag = "komenu", label = "Menu de KOReader", value = "›", fn = function() self.ui.menu:onShowMenu() end }
+            end
+            add{ kind = "toggle", tag = "autostart", label = "Ouvrir au démarrage", on = Settings.autostart(), fn = function() self:_actAutostart() end }
+        end
+    end
+    return rows
+end
+
+function ShelfView:_svgIcon(bb, id, x, y, size) Icons.paint(bb, id, self._ox + x, self._oy + y, size) end
+
+-- Accueil des réglages : une ligne par catégorie, avec son icône et son état.
+function ShelfView:_drawSettingsHome(bb)
+    local p = self.p
+    self:_drawHeader(bb, "Réglages")
+    local top, y_nav = p(68), self.H - p(84)
+    local h = math.floor((y_nav - top) / #SETTINGS_PAGES)
+    local size, tx = p(34), p(76)
+    for i, pg in ipairs(SETTINGS_PAGES) do
+        local y = top + (i - 1) * h
+        local vc = y + math.floor(h / 2)
+        self:_svgIcon(bb, pg.id, p(26), vc - math.floor(size / 2), size)
+        self:_text(bb, pg.label, tx, 0, 22, { bold = true, serif = true, vc = vc - p(14), max_width = self.W - tx - p(70) })
+        self:_text(bb, self:_pageSummary(pg.id), tx, 0, 16, { vc = vc + p(17), max_width = self.W - tx - p(70) })
+        self:_text(bb, "›", self.W - p(28), 0, 30, { bold = true, align = "right", vc = vc - p(3) })
+        if i < #SETTINGS_PAGES then self:_fill(bb, p(24), y + h - p(1), self.W - p(48), p(1), BLACK) end
+        self:_hit(0, y, self.W, h, function() self:_openSettings(pg.id) end, "page_" .. pg.id)
+    end
+end
+
+-- Interrupteur : plein à droite quand c'est activé, vide à gauche sinon.
+function ShelfView:_switch(bb, xr, vc, on)
+    local p = self.p
+    local w, h, k = p(60), p(32), p(22)
+    local x, y = xr - w, math.floor(vc - h / 2)
+    if on then self:_fill(bb, x, y, w, h, BLACK) else self:_box(bb, x, y, w, h, p(2), BLACK) end
+    self:_fill(bb, on and (x + w - k - p(5)) or (x + p(5)), y + p(5), k, k, on and WHITE or BLACK)
 end
 
 function ShelfView:_drawSettings(bb)
     local p = self.p
+    if not self.settings_page then return self:_drawSettingsHome(bb) end
     local rows = self:_settingsRows()
     local top = p(74)
     local function row_h(r)
         -- les sections après la première ont le même espace au-dessus que sous la topbar
         if r.kind == "section" then return r == rows[1] and p(60) or p(71) end
         if r.kind == "note" then return p(60) end
-        return r.hint and p(96) or p(72)
+        if r.kind == "title" then return p(78) end
+        if not r.hint then return p(72) end
+        -- hauteur selon le nombre de lignes de l'explication, avec le même espace avant le trait
+        if not r.hint_h then
+            r.hint_h = self:_measure(r.hint, self.fullW - p(RAIL) - p(48) - (r.kind == "toggle" and p(76) or 0), 14)
+        end
+        return p(52) + r.hint_h + p(22)
     end
     local total = p(12)
     for _, r in ipairs(rows) do total = total + row_h(r) end
@@ -1470,19 +2140,41 @@ function ShelfView:_drawSettings(bb)
                 local off = (r == rows[1]) and 0 or p(11)
                 self:_text(bb, r.label, p(24), 0, 21, { bold = true, serif = true, vc = y + p(28) + off })
                 self:_fill(bb, p(24), y + p(48) + off, self.W - p(48), p(2), BLACK)
+            elseif r.kind == "title" then
+                self:_svgIcon(bb, r.icon, p(24), y + p(22), p(34))
+                self:_text(bb, r.label, p(72), 0, 26, { bold = true, serif = true, vc = y + p(39) })
+                self:_fill(bb, p(24), y + h - p(2), self.W - p(48), p(2), BLACK)
             elseif r.kind == "note" then
                 self:_text(bb, r.label, p(24), 0, 14, { vc = y + p(30), max_width = self.W - p(48) })
+            elseif r.kind == "stepper" then
+                local vc, bw = y + h / 2, p(56)
+                self:_text(bb, r.label, p(24), 0, 19, { bold = true, vc = vc })
+                local bx = self.W - p(24) - 3 * bw
+                self:_text(bb, r.value, bx + bw, 0, 19, { bold = true, align = "center", width = bw, vc = vc })
+                for i, sign in ipairs({ "−", "+" }) do
+                    local x0 = bx + (i - 1) * 2 * bw
+                    local d = i == 1 and -1 or 1
+                    self:_box(bb, x0, y + p(12), bw, h - p(24), p(2), BLACK)
+                    self:_text(bb, sign, x0, 0, 24, { bold = true, align = "center", width = bw, vc = vc })
+                    local hy, hb = math.max(y, top), math.min(y + h, y_nav)
+                    self:_hit(x0, hy, bw, hb - hy, function() r.shift(d) end, r.tag .. (d < 0 and "_down" or "_up"))
+                end
+                self:_fill(bb, p(24), y + h - p(2), self.W - p(48), p(1), BLACK)
             else
                 local vc = r.hint and (y + p(30)) or (y + h / 2)
-                local vw = self:_textw(r.value, 17)
+                local vw = r.kind == "toggle" and p(60) or math.min(self:_textw(r.value, 17), p(300))
                 self:_text(bb, r.label, p(24), 0, 19, { bold = true, vc = vc, max_width = self.W - p(48) - vw - p(16) })
-                self:_text(bb, r.value, self.W - p(24), 0, 17, { align = "right", vc = vc })
+                if r.kind == "toggle" then
+                    self:_switch(bb, self.W - p(24), vc, r.on)
+                else
+                    self:_text(bb, r.value, self.W - p(24), 0, 17, { align = "right", vc = vc, max_width = p(300) })
+                end
                 if r.hint then
-                    self:_textbox(bb, r.hint, p(24), y + p(52), self.W - p(48), p(40), 14)
+                    self:_textbox(bb, r.hint, p(24), y + p(52), self.W - p(48) - (r.kind == "toggle" and p(76) or 0), r.hint_h + p(2), 14)
                 end
                 self:_fill(bb, p(24), y + h - p(2), self.W - p(48), p(1), BLACK)
                 local hy, hb = math.max(y, top), math.min(y + h, y_nav)
-                self:_hit(0, hy, self.W, hb - hy, r.fn, r.tag)
+                if r.fn then self:_hit(0, hy, self.W, hb - hy, r.fn, r.tag) end
             end
         end
         y = y + h
@@ -1490,12 +2182,27 @@ function ShelfView:_drawSettings(bb)
     self:_finishScroll(bb, "settings", top, function() self:_drawHeader(bb, tr("Réglages")) end)
 end
 
+-- Une erreur de dessin ne doit jamais emporter KOReader : on ferme atreader et l'explorateur de fichiers reprend la main.
 function ShelfView:paintTo(bb, x, y)
+    if self.broken then return end
+    local ok, err = pcall(self._paint, self, bb, x, y)
+    if ok then return end
+    self.broken = true
+    print("atreader: erreur d'affichage :", err)
+    if not on_reader then error(err, 0) end
+    UIManager:nextTick(function()
+        self:onClose()
+        UIManager:show(InfoMessage:new{ text = tr("atreader a rencontré une erreur et s'est fermé. Détails dans crash.log.") })
+    end)
+end
+
+function ShelfView:_paint(bb, x, y)
     self.W = self.fullW
     self._ox, self._oy = x, y
     self.dimen.x, self.dimen.y = x, y
     self._hits = {}
     bb:paintRect(x, y, self.W, self.H, WHITE)
+    if on_reader and Settings.get("setup") == nil then return self:_drawWelcome(bb) end
     local title
     for _, t in ipairs(TABS) do
         if t.id == self.tab then title = t.label end
@@ -1511,6 +2218,8 @@ function ShelfView:paintTo(bb, x, y)
         self:_drawActivity(bb)
     elseif self.tab == "settings" then
         self:_drawSettings(bb)
+    elseif self.tab == "recos" then
+        self:_drawRecos(bb)
     elseif self.tab == "book" and self.sheet then
         self:_drawBook(bb)
     else
@@ -1527,6 +2236,7 @@ end
 
 function ShelfView:_setTab(id)
     if id == self.tab then return end
+    if id == "settings" then self.settings_page = nil end
     self.tab = id
     self:_refresh()
 end
@@ -1560,8 +2270,8 @@ function ShelfView:_onTap(ges)
     return true
 end
 
--- Appui long sur l'heure (en haut à droite) : quitter l'étagère.
--- Appui long sur l'heure : on ferme l'étagère et on quitte KOReader pour revenir directement à la Kindle.
+-- Appui long sur l'heure (en haut à droite) : quitter atreader.
+-- Appui long sur l'heure : on ferme atreader et on quitte KOReader pour revenir directement à la Kindle.
 function ShelfView:_exitToKindle()
     UIManager:close(self)
     if self.on_close then self.on_close() end
@@ -1581,10 +2291,13 @@ end
 
 function ShelfView:_onSwipe(ges)
     local d = ges.direction
-    if self.tab == "home" and (d == "west" or d == "east") then
+    if self.tab == "home" and (d == "west" or d == "east") and ges.pos and ges.pos.y > self.p(416) and #self.recos > 4 then
+        self.reco_i = ((self.reco_i or 0) + (d == "west" and 4 or -4)) % #self.recos
+        self:_refresh()
+    elseif self.tab == "home" and (d == "west" or d == "east") then
         self:_shiftCarousel((d == "west") and 1 or -1)
     elseif d == "north" or d == "south" then
-        self:_scrollBy((d == "north") and 1 or -1)
+        self:_scrollBy((d == "north") and 1 or -1, ges.distance)
     end
     return true
 end

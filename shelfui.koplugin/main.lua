@@ -12,7 +12,7 @@ function ShelfUI:onDispatcherRegisterActions()
     Dispatcher:registerAction("shelfui_open", {
         category = "none",
         event = "ShelfUIOpen",
-        title = _("Ouvrir Étagère"),
+        title = _("Ouvrir atreader"),
         general = true,
     })
 end
@@ -24,17 +24,23 @@ local function autostart_enabled()
 end
 
 function ShelfUI:init()
+    local Settings = require("shelfui/settings")
+    Settings.migrate()
+    Settings.migrate_progress()
+    Settings.apply_all()              -- rien avant ton choix au premier lancement
+    require("shelfui/keyboard").install()
+    if require("shelfui/outbox").count() > 0 then require("shelfui/outbox").network_back() end
     self:onDispatcherRegisterActions()
     if self.ui and self.ui.menu then
         self.ui.menu:registerToMainMenu(self)
     end
-    -- Écran principal : l'étagère s'ouvre à chaque fois que le gestionnaire de fichiers
+    -- Écran principal : atreader s'ouvre à chaque fois que le gestionnaire de fichiers
     -- apparaît (lancement de KOReader, ou retour après la lecture d'un livre).
     -- (au moment du chargement des plugins, le FileManager n'a ni nom ni file_chooser :
     --  on le reconnaît à l'absence de document ouvert et à sa liste postInitCallback)
     local in_file_manager = self.ui and not self.ui.document and self.ui.postInitCallback ~= nil
     if in_file_manager and autostart_enabled() then
-        -- Au prochain tour de boucle, avant le premier affichage de l'explorateur : l'étagère
+        -- Au prochain tour de boucle, avant le premier affichage de l'explorateur : atreader
         -- passe au-dessus tout de suite, pour qu'on ne voie jamais l'explorateur de fichiers.
         local function go() self:open() end
         if UIManager.nextTick then
@@ -45,7 +51,7 @@ function ShelfUI:init()
     end
 end
 
--- Lecture d'un article de l'étagère : défilement vertical continu, et un balayage horizontal
+-- Lecture d'un article d'atreader : défilement vertical continu, et un balayage horizontal
 -- passe à l'article suivant (de droite à gauche) ou précédent (de gauche à droite).
 local function article_dir()
     local ok, Data = pcall(require, "shelfui/data")
@@ -60,14 +66,18 @@ end
 
 function ShelfUI:_neighbour(step)
     local Data = require("shelfui/data")
-    local dir = article_dir()
     local list = {}
+    local read = require("shelfui/settings").get("articles_read", {})
+    local ok_net, NetworkMgr = pcall(require, "ui/network/manager")
+    local online = ok_net and NetworkMgr:isOnline()
     for _, a in ipairs(Data.get_articles()) do
         if a.file then
             local fh = io.open(a.file, "rb")
             if fh then
                 fh:close()
                 list[#list + 1] = a
+            elseif online and not read[a.id] then
+                list[#list + 1] = a          -- pas encore téléchargé : il le sera en y passant
             end
         end
     end
@@ -85,11 +95,20 @@ function ShelfUI:_gotoArticle(step)
         UIManager:show(Notification:new{ text = step > 0 and _("Dernier article") or _("Premier article") })
         return true
     end
-    local Settings = require("shelfui/settings")
-    local t = Settings.get("articles_read", {})
-    t[nxt.id] = true
-    Settings.set("articles_read", t)
-    self.ui:switchDocument(nxt.file)
+    local function go()
+        local Settings = require("shelfui/settings")
+        local t = Settings.get("articles_read", {})
+        t[nxt.id] = true
+        Settings.set("articles_read", t)
+        self.ui:switchDocument(nxt.file)
+    end
+    local fh = io.open(nxt.file, "rb")
+    if fh then
+        fh:close()
+        go()
+    else
+        require("shelfui/view").fetchArticle(nxt, go)
+    end
     return true
 end
 
@@ -120,7 +139,27 @@ function ShelfUI:onAnnotationsModified(items)
     UIManager:scheduleIn(8, self._flush_task)
 end
 
+-- La progression part vers BookHive en fermant le livre, à la mise en veille, et dès que le réseau revient.
+function ShelfUI:_pushProgress()
+    if not (self.ui and self.ui.document) or self:_isArticle() then return end
+    local Progress = require("shelfui/progress")
+    Progress.push(self.ui)
+    if not Progress.online() then pcall(require("shelfui/highlights").stash, self.ui) end
+end
+
+function ShelfUI:onSuspend() self:_pushProgress() end
+
+function ShelfUI:onResume() require("shelfui/outbox").network_back() end
+
+function ShelfUI:onNetworkConnected()
+    require("shelfui/outbox").network_back()
+    if self.ui and self.ui.document then
+        UIManager:scheduleIn(2, function() if self.ui.document then require("shelfui/progress").drain(self.ui) end end)
+    end
+end
+
 function ShelfUI:onCloseDocument()
+    self:_pushProgress()
     if self:_isArticle() then
         local dir = article_dir()
         UIManager:scheduleIn(0.5, function()
@@ -131,15 +170,13 @@ end
 
 local RAIL_W = 44   -- largeur de la colonne de défilement et des marges, en unités KOReader
 
--- Colonne de défilement à droite, comme sur les autres pages de l'étagère : ▲ en haut, ▼ en bas,
+-- Colonne de défilement à droite, comme sur les autres pages d'atreader : ▲ en haut, ▼ en bas,
 -- une piste avec la position de lecture au milieu. Toucher ▲ / ▼ fait défiler d'un écran.
 function ShelfUI:_installRail()
     local ok = pcall(function()
         local Device = require("device")
         local Screen = Device.screen
         local Blitbuffer = require("ffi/blitbuffer")
-        local TextWidget = require("ui/widget/textwidget")
-        local Font = require("ui/font")
         local Event = require("ui/event")
         local ui = self.ui
         local function geometry()
@@ -159,15 +196,12 @@ function ShelfUI:_installRail()
         function rail:paintTo(bb, x, y)
             local W, H, rw, x0 = geometry()
             local p = progress()
-            local face = Font:getFace("cfont", 22)
-            local function arrow(txt, ay)
-                local tw = TextWidget:new{ text = txt, face = face, bold = true }
-                local sz = tw:getSize()
-                tw:paintTo(bb, x + x0 + math.floor((rw - sz.w) / 2), y + math.floor(ay - sz.h / 2))
-                tw:free()
+            local size = Screen:scaleBySize(26)
+            local function arrow(name, ay)
+                require("shelfui/icons").paint(bb, name, x + x0 + (rw - size) / 2, y + ay - size / 2, size)
             end
-            if p > 0.001 then arrow("▲", H * 0.16) end
-            if p < 0.999 then arrow("▼", H * 0.83) end
+            if p > 0.001 then arrow("caret-up", H * 0.16) end
+            if p < 0.999 then arrow("caret-down", H * 0.83) end
             local ty0, ty1 = math.floor(H * 0.23), math.floor(H * 0.76)
             local cx = x + x0 + math.floor(rw / 2)
             bb:paintRect(cx, y + ty0, 2, ty1 - ty0, Blitbuffer.COLOR_BLACK)
@@ -197,7 +231,29 @@ function ShelfUI:_installRail()
 end
 
 function ShelfUI:onReaderReady()
+    -- menus simplifiés d'atreader à la place de ceux de KOReader
+    local Settings = require("shelfui/settings")
+    local ok, err = pcall(function() if Settings.use("reader_bar") then require("shelfui/reader").install(self.ui, function() return self:_isArticle() end) end end)
+    if not ok then require("logger").warn("shelfui: menus d'origine conservés :", err) end
+    -- Retour depuis un livre ou un article : atreader se pose sur l'explorateur de fichiers avant que l'écran
+    -- ne soit redessiné, pour qu'on ne le voie jamais. C'est le plugin de l'explorateur qui l'ouvre (le lecteur,
+    -- lui, est fermé).
+    local back_to = self:_isArticle() and "articles" or nil
+    local orig_show_fm = self.ui.showFileManager
+    if type(orig_show_fm) == "function" then
+        self.ui.showFileManager = function(ui, ...)
+            orig_show_fm(ui, ...)
+            if not autostart_enabled() then return end
+            local fm = require("apps/filemanager/filemanager").instance
+            local plugin = fm and fm.shelfui or self
+            plugin:open(back_to)
+        end
+    end
     if not self:_isArticle() then
+        if Settings.use("margins") then pcall(Settings.margins_for, self.ui) end
+        UIManager:scheduleIn(5, function()
+            if self.ui.document then require("shelfui/progress").drain(self.ui) end
+        end)
         -- réessaie les surlignages restés en attente (hors ligne la dernière fois)
         local H = require("shelfui/highlights")
         if H.enabled() then
@@ -213,15 +269,9 @@ function ShelfUI:onReaderReady()
         self.ui:handleEvent(Event:new("SetViewMode", "scroll"))
         -- marges identiques partout (la colonne de défilement tient dans celle de droite)
         self.ui:handleEvent(Event:new("SetPageMargins", { RAIL_W, RAIL_W, RAIL_W, RAIL_W }))
-    end
-    -- Retour depuis un article : on pose l'étagère dans la foulée de l'explorateur, avant que l'écran
-    -- ne soit redessiné, pour qu'on ne voie jamais l'explorateur de fichiers.
-    local orig_show_fm = self.ui.showFileManager
-    if type(orig_show_fm) == "function" then
-        self.ui.showFileManager = function(ui, ...)
-            orig_show_fm(ui, ...)
-            if autostart_enabled() then self:open() end
-        end
+        -- glisser lentement : le texte se déplace d'autant quand on lâche (suivre le doigt en direct est trop
+        -- lent sur l'encre électronique)
+        if self.ui.rolling then self.ui.rolling.scroll_method = "on_release" end
     end
     set_scroll()
     UIManager:scheduleIn(0.6, set_scroll)   -- on réaffirme le mode une fois le document prêt
@@ -233,9 +283,22 @@ function ShelfUI:onReaderReady()
             screen_zone = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 },
             overrides = { "rolling_swipe" },
             handler = function(ges)
-                if ges.direction == "west" then
+                local d, rolling = ges.direction, self.ui.rolling
+                if d == "north" or d == "south" then
+                    -- tout en haut de l'écran, vers le bas : c'est la barre de lecture
+                    if d == "south" and ges.pos and ges.pos.y < require("device").screen:getHeight() * 0.1 then return false end
+                    if rolling and rolling._pan_has_scrolled then return rolling:onSwipe(nil, ges) end
+                    if rolling then rolling._pan_started = false end
+                    UIManager.currently_scrolling = false
+                    -- le texte se déplace d'autant que le doigt (jamais plus d'un écran)
+                    local H = require("device").screen:getHeight()
+                    local part = math.max(0.08, math.min(0.85, (ges.distance or H * 0.4) / H))
+                    self.ui:handleEvent(Event:new("GotoViewRel", d == "north" and part or -part))
+                    return true
+                end
+                if d == "west" then
                     return self:_gotoArticle(1)
-                elseif ges.direction == "east" then
+                elseif d == "east" then
                     return self:_gotoArticle(-1)
                 end
                 return false
@@ -246,11 +309,11 @@ end
 
 function ShelfUI:addToMainMenu(menu_items)
     menu_items.shelfui = {
-        text = _("Étagère (prototype)"),
+        text = _("atreader"),
         sorting_hint = "more_tools",
         sub_item_table = {
             {
-                text = _("Ouvrir l'étagère"),
+                text = _("Ouvrir atreader"),
                 callback = function()
                     self:open()
                 end,
@@ -268,16 +331,17 @@ function ShelfUI:addToMainMenu(menu_items)
     }
 end
 
--- Une seule étagère à la fois, même si plusieurs instances du plugin (lecteur, explorateur) la demandent.
+-- Une seule fenêtre à la fois, même si plusieurs instances du plugin (lecteur, explorateur) la demandent.
 local current_view
 
-function ShelfUI:open()
+function ShelfUI:open(tab)
     if current_view and UIManager:isWidgetShown(current_view) then
         return
     end
     local ShelfView = require("shelfui/view")
     current_view = ShelfView:new{
         ui = self.ui,
+        tab = tab or "home",
         on_close = function()
             current_view = nil
             self._view = nil

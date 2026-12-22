@@ -2,19 +2,19 @@ local K = arg[1]
 package.path = K .. "/?.lua;" .. package.path
 package.preload["json"] = function() return { encode = function() return "{}" end, decode = function() return {} end } end
 local Settings = require("shelfui/settings")
-package.loaded["shelfui/data"] = { get_books = function() return { { id = "bk_X", title = "Faites mieux !" } } end }
+package.loaded["shelfui/data"] = { get_books = function() return { { id = "bk_X", title = "Bonne lecture !" } } end }
 local Sync = require("shelfui/sync")
 local calls = {}
-Sync.publish_cards = function(handle, pw, items, on_done)
-  calls[#calls + 1] = { handle = handle, pw = pw, n = #items, items = items }
+Sync.publish_cards = function(items, on_done)
+  calls[#calls + 1] = { n = #items, items = items }
   for _, it in ipairs(items) do on_done(it, "at://did:plc:x/network.cosmik.card/3abc", true) end
   return true
 end
 local H = require("shelfui/highlights")
 local now = os.time()
 local function dt(t) return os.date("%Y-%m-%d %H:%M:%S", t) end
-local ui = { document = { file = "/x/Faites mieux.epub" },
-  doc_settings = { readSetting = function() return { title = "Faites mieux !", authors = "J-L Mélenchon" } end },
+local ui = { document = { file = "/x/Bonne lecture.epub" },
+  doc_settings = { readSetting = function() return { title = "Bonne lecture !", authors = "P. Mérimée" } end },
   annotation = { annotations = {
     { text = "Ancien surlignage", datetime = dt(now - 86400), pageno = 3 },
     { text = "Un passage", note = "à relire", datetime = dt(now + 5), pageno = 112, chapter = "Ch. 1" },
@@ -23,7 +23,7 @@ local ui = { document = { file = "/x/Faites mieux.epub" },
 local function check(c, m) if not c then error("ECHEC: " .. m, 2) end end
 check(not H.enabled(), "désactivé par défaut")
 H.flush(ui); check(#calls == 0, "rien n'est publié tant que le réglage est coupé")
-Settings.set("connected", true); Settings.set("app_password", "pw"); Settings.set("handle", "alice.example.com")
+require("shelfui/session").ready = function() return true end; Settings.set("handle", "alice.example.com")
 H.enable(); check(H.enabled(), "activé")
 H.flush(ui)
 check(#calls == 1 and calls[1].n == 1, "seul le surlignage postérieur à l'activation est publié")
@@ -57,7 +57,7 @@ do
 end
 -- suppression d'un surlignage publié : sa carte est retirée, sans message
 local deleted
-package.loaded["shelfui/sync"].delete_cards = function(h, pw, uris) deleted = uris; return uris end
+package.loaded["shelfui/sync"].delete_cards = function(uris) deleted = uris; return uris end
 H.enable()
 table.remove(ui.annotation.annotations, 2)   -- le surlignage « Un passage » est supprimé dans KOReader
 H.prune(ui)
@@ -70,17 +70,17 @@ H.prune(ui); ui.annotation.annotations = keep
 ui.annotation.annotations = {}   -- liste vide (chargement) : ne supprime plus que ce qui était publié pour ce livre
 -- plus aucun surlignage publié pour le livre : la collection créée par le plugin est supprimée
 do
-  Settings.set("semble_collections", { ["Faites mieux !"] = { uri = "at://did:plc:x/network.cosmik.collection/col1", cid = "c" } })
-  Settings.set("semble_books", { [ "https://bookhive.buzz/books/bk_X" ] = { uri = "at://did:plc:x/network.cosmik.card/book", title = "Faites mieux !", link = "at://did:plc:x/network.cosmik.collectionLink/lnk1" } })
-  Settings.set("semble_sent", { k = { uri = "at://did:plc:x/network.cosmik.card/3abc", book = "Faites mieux !" } })
+  Settings.set("semble_collections", { ["Bonne lecture !"] = { uri = "at://did:plc:x/network.cosmik.collection/col1", cid = "c" } })
+  Settings.set("semble_books", { [ "https://bookhive.buzz/books/bk_X" ] = { uri = "at://did:plc:x/network.cosmik.card/book", title = "Bonne lecture !", link = "at://did:plc:x/network.cosmik.collectionLink/lnk1" } })
+  Settings.set("semble_sent", { k = { uri = "at://did:plc:x/network.cosmik.card/3abc", book = "Bonne lecture !" } })
   local dropped
-  package.loaded["shelfui/sync"].delete_cards = function(h, pw, uris) dropped = uris; return uris end
-  H.drop_empty_collection("Faites mieux !")
+  package.loaded["shelfui/sync"].delete_cards = function(uris) dropped = uris; return uris end
+  H.drop_empty_collection("Bonne lecture !")
   check(dropped == nil, "il reste un surlignage publié : la collection reste")
   Settings.set("semble_sent", {})
-  H.drop_empty_collection("Faites mieux !")
+  H.drop_empty_collection("Bonne lecture !")
   check(dropped and #dropped == 3 and dropped[1]:find("lnk1") and dropped[2]:find("col1") and dropped[3]:find("card/book", 1, true), "lien, collection puis carte du livre supprimés")
-  check(Settings.get("semble_collections")["Faites mieux !"] == nil and next(Settings.get("semble_books")) == nil, "caches vidés")
+  check(Settings.get("semble_collections")["Bonne lecture !"] == nil and next(Settings.get("semble_books")) == nil, "caches vidés")
   Settings.set("semble_collections", { ["X"] = { uri = "at://did:plc:x/network.cosmik.collection/old", reused = true } })
   Settings.set("semble_books", { u = { uri = "at://did:plc:x/network.cosmik.card/oldcard", title = "X", reused = true } })
   dropped = nil; H.drop_empty_collection("X"); check(dropped == nil, "collection et carte préexistantes ne sont jamais supprimées")

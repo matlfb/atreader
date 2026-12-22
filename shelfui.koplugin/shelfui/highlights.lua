@@ -28,8 +28,7 @@ local function to_ts(dt)
 end
 
 function H.enabled()
-    return Settings.get("semble_publish", false) and Settings.get("connected", false)
-        and (Settings.get("app_password") or "") ~= "" and (Settings.get("handle") or "") ~= ""
+    return Settings.get("semble_publish", false) and require("shelfui/session").ready()
 end
 
 function H.enable()
@@ -121,7 +120,7 @@ function H.drop_empty_collection(title)
     if book and not book.reused and book.uri then uris[#uris + 1] = book.uri end
     local done = {}
     if #uris > 0 then
-        done = require("shelfui/sync").delete_cards(Settings.get("handle"), Settings.get("app_password"), uris)
+        done = require("shelfui/sync").delete_cards(uris)
     end
     local ok = {}
     for _, u in ipairs(done) do ok[u] = true end
@@ -157,7 +156,7 @@ function H.prune(ui, removal)
         end
     end
     if #uris == 0 then return end
-    local done = require("shelfui/sync").delete_cards(Settings.get("handle"), Settings.get("app_password"), uris)
+    local done = require("shelfui/sync").delete_cards(uris)
     local ok_uri = {}
     for _, u in ipairs(done) do ok_uri[u] = true end
     for _, k in ipairs(gone) do
@@ -171,8 +170,7 @@ end
 function H.flush(ui, notify)
     if not H.enabled() then
         H.log("flush ignoré : réglage coupé ou compte non connecté (publish=" .. tostring(Settings.get("semble_publish", false))
-            .. " connected=" .. tostring(Settings.get("connected", false))
-            .. " mdp=" .. tostring((Settings.get("app_password") or "") ~= "")
+            .. " session=" .. tostring(require("shelfui/session").ready())
             .. " handle=" .. tostring((Settings.get("handle") or "") ~= "") .. ")")
         return
     end
@@ -187,7 +185,7 @@ function H.flush(ui, notify)
     local n, updated = 0, 0
     local colls = Settings.get("semble_collections", {})
     local books = Settings.get("semble_books", {})
-    local ok, err = Sync.publish_cards(Settings.get("handle"), Settings.get("app_password"), items, function(it, uri, attached)
+    local ok, err = Sync.publish_cards(items, function(it, uri, attached)
         sent[key(it)] = { uri = it.update_uri or uri, note = it.note or "", book = it.title, attached = attached }
         if it.update_uri then updated = updated + 1 else n = n + 1 end
     end, colls, books)
@@ -201,6 +199,36 @@ function H.flush(ui, notify)
             else notify(n == 1 and "Surlignage publié sur Semble" or (n .. " surlignages publiés sur Semble")) end
         else notify("Semble : " .. tostring(err)) end
     end
+end
+
+-- Livre fermé sans réseau : ses surlignages attendent dans outbox.lua (chacun garde sa date).
+function H.stash(ui)
+    if not H.enabled() then return end
+    local items = H.pending(ui)
+    if #items == 0 then return end
+    for _, it in ipairs(items) do it.key = key(it) end
+    require("shelfui/outbox").add{ kind = "semble", key = "semble:" .. tostring(ui.document.file), items = items }
+    H.log("hors ligne : " .. #items .. " surlignage(s) en attente")
+end
+
+-- Envoi depuis la file (dans un processus à part : le résultat est rendu, pas enregistré ici).
+function H.send_items(items)
+    local sent, todo, done = Settings.get("semble_sent", {}), {}, { sent = {} }
+    for _, it in ipairs(items) do if it.update_uri or not sent[it.key] then todo[#todo + 1] = it end end
+    done.colls, done.books = Settings.get("semble_collections", {}), Settings.get("semble_books", {})
+    if #todo == 0 then return done end
+    local ok, err = require("shelfui/sync").publish_cards(todo, function(it, uri, attached)
+        done.sent[it.key] = { uri = it.update_uri or uri, note = it.note or "", book = it.title, attached = attached }
+    end, done.colls, done.books)
+    return done, (not ok) and tostring(err) or nil
+end
+
+function H.merge(done)
+    local sent = Settings.get("semble_sent", {})
+    for k, v in pairs(done.sent) do sent[k] = v end
+    Settings.set("semble_sent", sent)
+    Settings.set("semble_collections", done.colls)
+    Settings.set("semble_books", done.books)
 end
 
 return H
