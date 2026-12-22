@@ -54,6 +54,9 @@ local LIB_PER_PAGE = 6
 local BOOK_EXT = { epub = 1, pdf = 1, mobi = 1, azw3 = 1, azw = 1, cbz = 1, fb2 = 1, djvu = 1, txt = 1, kepub = 1, kfx = 1, prc = 1, rtf = 1, html = 1 }
 local ART_PER_PAGE = 4
 
+local Keys = require("shelfui/keys")
+local articles_job, articles_try = nil, 0      -- actualisation des articles en cours, et dernier essai
+
 local ShelfView = InputContainer:extend{
     name = "shelfui_view",
     covers_fullscreen = true,
@@ -90,8 +93,11 @@ function ShelfView:init()
     self.everyone = Data.get_everyone()
     self.articles = Data.get_articles()
     if Device:hasKeys() then
-        self.key_events.Close = { { "Back" } }
+        self.key_events.KeyBack = { { "Back" } }
+        self.key_events.KeyGear = { { "Menu" } }
+        self.key_events.KeyHome = { { "Home" } }
     end
+    Keys.install(self)
     require("shelfui/progress").ensure(self.ui)
     if UIManager.nextTick then
         UIManager:nextTick(function() pcall(require("shelfui/session").maintain) end)
@@ -791,7 +797,7 @@ function ShelfView:_drawNav(bb)
             { bold = sel, align = "center", width = w, vc = y0 + p(3) + (nh - p(3)) / 2,
               color = sel and WHITE or BLACK })
         local id = t.id
-        self:_hit(x, y0, w, nh, function() self:_setTab(id) end)
+        self:_hit(x, y0, w, nh, function() self:_setTab(id) end, "nav")
     end
 end
 
@@ -944,31 +950,6 @@ function ShelfView.fetchArticle(a, fn)
     if ok_net then NetworkMgr:runWhenOnline(go) else go() end
 end
 
-function ShelfView:_missingArticles()
-    local out = {}
-    for _, a in ipairs(self:_visibleArticles()) do
-        if a.file and not self:_isRead(a) and not file_exists(a.file) then out[#out + 1] = a end
-    end
-    return out
-end
-
-function ShelfView:_actDownloadAll()
-    if self.downloading then return self.downloading.stop() end
-    local list = self:_missingArticles()
-    if #list == 0 then return end
-    local function go()
-        self.downloading = require("shelfui/articles").download_all(list, Data.cache_dir,
-            function() self:_refresh() end,
-            function()
-                self.downloading = nil
-                self:_reloadData()
-                self:_refresh()
-            end)
-        self:_refresh()
-    end
-    if ok_net then NetworkMgr:runWhenOnline(go) else go() end
-end
-
 function ShelfView:_visibleArticles()
     local unread, read = {}, {}
     for _, a in ipairs(self.articles) do
@@ -1013,12 +994,12 @@ function ShelfView:_drawScrollbar(bb, tab, top, y_nav)
     if scroll > 0 then
         local by = top + p(6)
         self:_text(bb, "▲", bx, 0, 22, { align = "center", width = bw, vc = by + bw / 2 })
-        self:_hit(rx, top, rw, bw + p(12), function() self:_scrollBy(-1) end)
+        self:_hit(rx, top, rw, bw + p(12), function() self:_scrollBy(-1) end, "scroll")
     end
     if scroll < info.max then
         local by = y_nav - p(6) - bw
         self:_text(bb, "▼", bx, 0, 22, { align = "center", width = bw, vc = by + bw / 2 })
-        self:_hit(rx, by - p(6), rw, bw + p(12), function() self:_scrollBy(1) end)
+        self:_hit(rx, by - p(6), rw, bw + p(12), function() self:_scrollBy(1) end, "scroll")
     end
     local ty0, ty1 = top + p(6) + bw + p(10), y_nav - p(6) - bw - p(10)
     local th = ty1 - ty0
@@ -1049,7 +1030,7 @@ function ShelfView:_finishScroll(bb, tab, top, draw_band)
     self.W = self.fullW
     self:_drawScrollbar(bb, tab, top, y_nav)
     self:_fill(bb, 0, 0, self.W, top, WHITE)
-    self:_hit(0, 0, self.W, top, function() end)
+    self:_hit(0, 0, self.W, top, function() end, "mask")
     draw_band()
 end
 
@@ -1059,27 +1040,15 @@ function ShelfView:_drawArticles(bb)
     local p = self.p
     local list = self:_visibleArticles()
     local item_h, top = p(126), p(BAND_TOP)
-    -- ligne « à télécharger », tant qu'il manque des articles ou pendant le téléchargement
-    local missing = self.downloading and 0 or #self:_missingArticles()
-    local bar_h = (self.downloading or missing > 0) and p(58) or 0
-    local scroll = self:_scrollState("articles", top, #list * item_h + p(16) + bar_h)
+    local scroll = self:_scrollState("articles", top, #list * item_h + p(16))
     local y_nav = self.H - p(84)
     if #list == 0 then
         local label = self.syncing and "Récupération des articles…" or "Aucun article. Touche ici pour actualiser."
         self:_text(bb, label, 0, 0, 18, { align = "center", width = self.W, vc = self.H / 2 })
         if not self.syncing then self:_hit(0, top, self.W, y_nav - top, function() self:_actSync() end, "fetch_articles") end
     end
-    if bar_h > 0 and top + bar_h - scroll > top then
-        local y = top - scroll
-        local d = self.downloading
-        local left = d and string.format(tr("Téléchargement… %d / %d"), d.done, d.total) or string.format(tr("%d à télécharger"), missing)
-        self:_text(bb, left, p(24), 0, 16, { vc = y + p(24) })
-        self:_text(bb, d and "Arrêter" or "Tout télécharger ↓", self.W - p(24), 0, 16, { bold = true, align = "right", vc = y + p(24) })
-        self:_fill(bb, p(24), y + bar_h - p(10), self.W - p(48), p(1), BLACK)
-        self:_hit(math.floor(self.W / 2), math.max(y, top), math.floor(self.W / 2), y + bar_h - math.max(y, top), function() self:_actDownloadAll() end, "download_all")
-    end
     for i, a in ipairs(list) do
-        local y = top - p(2) + bar_h + (i - 1) * item_h - scroll
+        local y = top - p(2) + (i - 1) * item_h - scroll
         if y + item_h > top and y < y_nav then
             local tx, tw_ = p(24), p(120)
             if a.thumb and self:_blitImage(bb, a.thumb, tx, y + p(10), tw_, p(84)) then
@@ -1107,6 +1076,13 @@ function ShelfView:_drawArticles(bb)
             self.scroll.articles = 0
             self:_refresh()
         end)
+        -- actualiser les articles : fond noir pendant que ça tourne
+        local s, y = p(46), p(83)
+        local x, busy = self.W - p(24) - s, self.syncing or articles_job
+        self:_fill(bb, x - p(6), y, s + p(6), s, WHITE)
+        if busy then self:_fill(bb, x, y, s, s, BLACK) end
+        Icons.paint(bb, "arrows-clockwise", self._ox + x + p(8), self._oy + y + p(8), s - p(16), busy and true or false)
+        self:_hit(x - p(6), y - p(6), s + p(30), s + p(12), function() self:_actArticles() end, "refresh_articles")
     end)
 end
 
@@ -1612,26 +1588,42 @@ end
 -- Nouveaux articles en arrière-plan : au plus une fois par heure, à l'ouverture d'atreader ou de l'onglet Articles,
 -- au réveil et au retour du Wi-Fi. Si trop de flux n'ont pas répondu, nouvel essai après cinq minutes.
 local ARTICLES_EVERY, ARTICLES_RETRY = 3600, 300
-local articles_job, articles_try = nil, 0
 
-function ShelfView:_refreshArticles()
+-- L'icône de la page Articles : tout de suite, sans attendre l'heure.
+function ShelfView:_actArticles()
+    if self.syncing or articles_job then return end
+    if Settings.get("handle", "") == "" then return self:_actSync() end
+    local function go() self:_refreshArticles(true) end
+    if ok_net then NetworkMgr:runWhenOnline(go) else go() end
+end
+
+function ShelfView:_refreshArticles(asked)
     local now = os.time()
-    if self.syncing or articles_job or now - articles_try < ARTICLES_RETRY then return end
+    if self.syncing or articles_job or (not asked and now - articles_try < ARTICLES_RETRY) then return end
     local age = now - Settings.get("articles_synced", 0)
-    if age >= 0 and age < ARTICLES_EVERY then return end
+    if not asked and age >= 0 and age < ARTICLES_EVERY then return end
     if not require("shelfui/progress").online() then return end
-    local job
+    local job, saved
     job = Sync.new_articles_job(Data.cache_dir, { on_saved = function(complete)
+        saved = complete and "Articles à jour" or "Certains sites n'ont pas répondu"
         if complete then Settings.set("articles_synced", os.time()) end
         self:_keepArticlePlace(function() Data.reload_cache(); self:_reloadData() end)
         if UIManager.isWidgetShown and UIManager:isWidgetShown(self) then self:_refresh() end
     end })
-    if not job then return end
+    if not job then
+        if asked then self:_notify(tr("Synchronisation impossible")) end
+        return
+    end
     articles_job, articles_try = job, now
+    if self.tab == "articles" then self:_refresh() end      -- l'icône passe en noir
     -- on va toujours au bout, même annulée, pour que les processus lancés se terminent proprement
     local function tick()
         local more = job:step()
-        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) else articles_job = nil end
+        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) return end
+        articles_job = nil
+        if job.cancelled then return end
+        if asked then self:_notify(tr(saved or "Synchronisation impossible")) end
+        if self.tab == "articles" and UIManager.isWidgetShown and UIManager:isWidgetShown(self) then self:_refresh() end
     end
     tick()
 end
@@ -2244,7 +2236,10 @@ function ShelfView:_paint(bb, x, y)
     self.dimen.x, self.dimen.y = x, y
     self._hits = {}
     bb:paintRect(x, y, self.W, self.H, WHITE)
-    if on_reader and Settings.get("setup") == nil then return self:_drawWelcome(bb) end
+    if on_reader and Settings.get("setup") == nil then
+        self:_drawWelcome(bb)
+        return Keys.paint(self, bb)
+    end
     local title
     for _, t in ipairs(TABS) do
         if t.id == self.tab then title = t.label end
@@ -2268,6 +2263,7 @@ function ShelfView:_paint(bb, x, y)
         self:_drawLibrary(bb)
     end
     self:_drawNav(bb)
+    Keys.paint(self, bb)
 end
 
 -- Actions -----------------------------------------------------------------
@@ -2346,6 +2342,46 @@ function ShelfView:_onSwipe(ges)
     end
     return true
 end
+
+-- Boutons (voir keys.lua) -----------------------------------------------------
+
+function ShelfView:_keyScreen()
+    return self.tab .. "/" .. tostring(self.tab == "settings" and self.settings_page or "")
+end
+
+-- Zone encadrée en arrivant sur un écran : la première du contenu, pas le bandeau du haut.
+function ShelfView:_keyFirst(list)
+    for _, h in ipairs(list) do
+        -- (à gauche : pas les liens « Tout voir » au bout des titres)
+        if h.y >= self.p(66) and h.x < self.W / 2 and h.tag ~= "nav" then return h end
+    end
+end
+
+-- Fait défiler ; renvoie de combien, ou rien si on est au bout.
+function ShelfView:_keyScroll(d)
+    local before = self.scroll[self.tab] or 0
+    self:_scrollBy(d)
+    local moved = math.abs((self.scroll[self.tab] or 0) - before)
+    return moved > 0 and moved or nil
+end
+
+function ShelfView:_keyPage(d)
+    if self.tab == "home" then
+        self:_onSwipe({ direction = d > 0 and "west" or "east", pos = { x = 0, y = self.H - self.p(100) } })
+    else
+        self:_scrollBy(d)
+    end
+end
+
+function ShelfView:onKeyBack()
+    if self.tab == "book" or self.tab == "settings" or self.tab == "recos" then self:_back()
+    elseif self.tab ~= "home" then self:_setTab("home")
+    else self:onClose() end
+    return true
+end
+
+function ShelfView:onKeyGear() self:_toggleSettings(); return true end
+function ShelfView:onKeyHome() self:_setTab("home"); return true end
 
 function ShelfView:onClose()
     UIManager:close(self, "full")

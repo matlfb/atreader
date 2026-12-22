@@ -7,6 +7,9 @@ shows your [BookHive](https://bookhive.buzz) library, your articles and recommen
 > **Beta.** Used daily on one device: a jailbroken Kindle Basic (10th gen, 600×800) with KOReader v2026.07.1.
 > Other screen sizes (up to 1404×1872) were only checked in the KOReader emulator. Kobo, PocketBook and others are
 > untested: reports are welcome. Provided as is, without warranty.
+>
+> **Kindles with buttons and no touchscreen** (2, 3, 4, DX): supported since 0.2.1, but **experimental**. It was only
+> tested in the emulator, never on a real device. See [Without a touchscreen](#without-a-touchscreen).
 
 ## Install
 1. Download the zip from the [latest release](https://github.com/matlfb/atreader/releases) and unzip it.
@@ -28,10 +31,22 @@ No account and no network connection are needed.
 - **While reading**: tap the top or bottom of the screen for text size, font, line spacing, margins, contents, search,
   light and dark mode.
 
+## Without a touchscreen
+A black frame shows where you are.
+
+| Button | Action |
+|---|---|
+| D-pad | move the frame, scroll lists, move the reading slider |
+| Center button | open what is framed; while reading, show the reading bar |
+| Page buttons | scroll, or turn pages in a book |
+| Menu | settings; while reading, show or hide the reading bar |
+| Back | go back |
+
 ## With an atproto account (optional)
 - **BookHive**: your library and reading progress, recommendations based on the genres you read, and a "To read" button.
 - **Articles**: your RSS subscriptions (from Skyreader records) and standard.site documents you read or recommended.
-  Text is downloaded when you open an article, or all at once for offline reading.
+  The list refreshes on its own, at most once an hour, or when you tap the arrows icon. Text is downloaded when you
+  open an article, then kept on the device.
 - **Margin**: bookmark an article or a book, with an optional comment.
 - **Semble**: publish your highlights (off by default).
 

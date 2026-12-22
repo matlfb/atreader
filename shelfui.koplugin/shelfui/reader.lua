@@ -34,6 +34,8 @@ local MARGINS = { 20, 40, 64 }
 local SIZE_MIN, SIZE_MAX = 12, 60
 local TOC_PER_PAGE = 9
 
+local Keys = require("shelfui/keys")
+
 local ReaderBar = InputContainer:extend{
     name = "shelfui_reader",
     ui = nil,
@@ -53,7 +55,11 @@ function ReaderBar:init()
     self.dimen = Geom:new{ x = 0, y = 0, w = self.W, h = self.H }
     self._ox, self._oy, self._hits = 0, 0, {}
     I18N.set(Settings.lang())
-    if Device:hasKeys() then self.key_events.Close = { { "Back" } } end
+    if Device:hasKeys() then
+        self.key_events.KeyBack = { { "Back" } }
+        self.key_events.Close = { { "Menu" } }
+    end
+    Keys.install(self)
     local full = { ratio_x = 0, ratio_y = 0, ratio_w = 1, ratio_h = 1 }
     self:registerTouchZones({
         { id = "shelfui_reader_tap", ges = "tap", screen_zone = full, handler = function(g) return self:_onTap(g) end },
@@ -256,6 +262,8 @@ function ReaderBar:_slider(bb, x, cy, w, f, fn, tag)
     self:_fill(bb, x, cy - p(4), math.floor(w * f), p(8), BLACK)
     self:_fill(bb, x + math.floor((w - kw) * f), cy - math.floor(kh / 2), kw, kh, BLACK)
     self:_hit(x, cy - p(26), w, p(52), function(pos) fn(math.max(0, math.min(1, (pos.x - self._ox - x) / w))) end, tag)
+    -- aux boutons : gauche et droite avancent de 2 %
+    self._hits[#self._hits].slide = function(d) fn(math.max(0, math.min(1, f + d * 0.02))) end
 end
 
 function ReaderBar:_label(bb, text, y)
@@ -614,7 +622,7 @@ function ReaderBar:_paint(bb, x, y)
     self._hits = {}
     if self.screen == "toc" then
         self:_drawToc(bb)
-        return
+        return Keys.paint(self, bb)
     end
     local props = self.ui.doc_props or {}
     self:_header(bb, self.is_article and "Articles" or "Livres", function() self:_goHome() end, props.display_title or props.title)
@@ -625,6 +633,41 @@ function ReaderBar:_paint(bb, x, y)
     self:_fill(bb, 0, y0 - ph, self.W, ph, WHITE)
     self:_fill(bb, 0, y0 - ph, self.W, self.p(3), BLACK)
     self[pan.draw](self, bb, y0 - ph)
+    Keys.paint(self, bb)
+end
+
+-- Boutons (voir keys.lua) ---------------------------------------------------------
+
+function ReaderBar:_keyScreen() return self.screen or "bar" end
+
+function ReaderBar:_keyFirst(list)
+    if self.screen then
+        for _, h in ipairs(list) do if h.y >= self.p(66) then return h end end
+        return
+    end
+    -- la rangée d'icônes, tout en bas
+    local best
+    for _, h in ipairs(list) do if not best or h.y > best.y then best = h end end
+    return best
+end
+
+function ReaderBar:_keyScroll(d)
+    if self.screen ~= "toc" then return end
+    local before = self.toc_page
+    self:_shiftToc(d)
+    -- autre page du sommaire : on repart du haut (ou du bas)
+    return self.toc_page ~= before and self.H or nil
+end
+
+function ReaderBar:_keyPage(d)
+    if self.screen == "toc" then self:_shiftToc(d) else self:_chapter(d) end
+end
+
+function ReaderBar:onKeyBack()
+    if self.screen then
+        for _, h in ipairs(self._hits) do if h.tag == "back" then h.fn(); return true end end
+    end
+    return self:onClose()
 end
 
 -- Gestes ------------------------------------------------------------------------
@@ -660,14 +703,14 @@ function ReaderBar.install(ui, is_article)
     local menu, config = ui.menu, ui.config
     if not (menu and menu.onTapShowMenu) then return end
     local shown
-    local orig_press = menu.onPressMenu
+    local orig_press, orig_key = menu.onPressMenu, menu.onKeyPressShowMenu
     local function open()
         if shown and UIManager:isWidgetShown(shown) then return end
         if ui.keyselection then ui.keyselection:stopHighlightIndicator(true) end
         shown = ReaderBar:new{
             ui = ui,
             is_article = is_article and is_article() or false,
-            native_menu = function() orig_press(menu) end,
+            native_menu = function() if Keys.touchless() then orig_key(menu) else orig_press(menu) end end,
             on_close = function() shown = nil end,
         }
         UIManager:show(shown, clean_mode())
@@ -693,6 +736,11 @@ function ReaderBar.install(ui, is_article)
     replace(menu, "onTapShowMenu")
     replace(menu, "onSwipeShowMenu", "south")
     replace(menu, "onPressMenu")
+    -- sans écran tactile : boutons Menu, Aa et celui du milieu
+    if Keys.touchless() then
+        replace(menu, "onKeyPressShowMenu")
+        replace(config, "onShowConfigMenu")
+    end
     replace(config, "onTapShowConfigMenu")
     -- toucher la ligne du bas (% et heure) la masquait : elle ouvre la barre aussi
     replace(ui.view and ui.view.footer, "TapFooter")

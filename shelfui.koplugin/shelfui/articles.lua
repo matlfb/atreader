@@ -2,7 +2,7 @@
 --  - abonnements RSS du compte (app.skyreader.feed.subscription), sans podcasts ni vidéos ;
 --  - documents standard.site recommandés ou lus (leaflet, pckt, offprint).
 -- L'actualisation ne récupère que la liste (titres, résumés, dates). Le texte et les images d'un article sont
--- téléchargés quand on l'ouvre, ou tous d'un coup avec « Tout télécharger », puis lus hors ligne.
+-- téléchargés quand on l'ouvre, puis gardés pour lire hors ligne.
 -- Le travail réseau se fait dans des processus à part, plusieurs à la fois : l'écran ne se fige pas.
 
 local Articles = {}
@@ -10,7 +10,7 @@ local Articles = {}
 local MAX_PER_FEED, MAX_AGE, MAX_ARTICLES = 3, 45 * 86400, 40
 local MAX_IMAGES, IMG_W, THUMB_W = 6, 560, 240
 local MAX_BYTES = 4 * 1024 * 1024
-local FEED_WORKERS, ARTICLE_WORKERS = 5, 3
+local FEED_WORKERS = 5
 local IMAGES_TIME = 20      -- secondes consacrées aux images d'un article, au plus
 Articles.UA = "Mozilla/5.0 (compatible; shelfui-sync/0.1)"
 
@@ -478,22 +478,6 @@ function Articles.download(a, dir)
     end
     if a.thumb_url then Articles.save_image(a.thumb_url, dir .. "/" .. hash_name(a.thumb_url) .. ".jpg", THUMB_W) end
     return exists(path)
-end
-
--- Télécharge plusieurs articles. on_change() après chacun, on_done() à la fin. Renvoie { stop }.
-function Articles.download_all(list, dir, on_change, on_done)
-    local UIManager = require("ui/uimanager")
-    local job = { done = 0, total = #list }
-    local poll, stop = Articles.pool(list, ARTICLE_WORKERS, 90, dir .. "/articles/.dl_",
-        function(a) return { ok = Articles.download(a, dir) } end,
-        function() job.done = job.done + 1; on_change() end)
-    local function tick()
-        if job.stopped then return end
-        if poll() then UIManager:scheduleIn(0.4, tick) else on_done() end
-    end
-    function job.stop() job.stopped = true; stop(); poll(); on_done() end
-    UIManager:scheduleIn(0.1, tick)
-    return job
 end
 
 -- Liste des articles ----------------------------------------------------------------
