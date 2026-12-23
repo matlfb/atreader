@@ -46,7 +46,8 @@ A black frame shows where you are.
 - **BookHive**: your library and reading progress, recommendations based on the genres you read, and a "To read" button.
 - **Articles**: your RSS subscriptions (from Skyreader records) and standard.site documents you read or recommended.
   The list refreshes on its own, at most once an hour, or when you tap the arrows icon. Text is downloaded when you
-  open an article, then kept on the device.
+  open an article, then kept on the device. Feeds that have been quiet for a few days are
+  checked once or twice a day, so a new article there can take up to a day to appear.
 - **Margin**: bookmark an article or a book, with an optional comment.
 - **Semble**: publish your highlights (off by default).
 

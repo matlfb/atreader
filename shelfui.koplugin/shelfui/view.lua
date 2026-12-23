@@ -1619,7 +1619,7 @@ function ShelfView:_refreshArticles(asked)
     -- on va toujours au bout, même annulée, pour que les processus lancés se terminent proprement
     local function tick()
         local more = job:step()
-        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) return end
+        if more then UIManager:scheduleIn(more == "wait" and 0.2 or 0.05, tick) return end
         articles_job = nil
         if job.cancelled then return end
         if asked then self:_notify(tr(saved or "Synchronisation impossible")) end
@@ -1651,7 +1651,7 @@ function ShelfView:_refreshRecos()
     local function tick()
         if self.syncing then return end
         local more = job:step()
-        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) end
+        if more then UIManager:scheduleIn(more == "wait" and 0.2 or 0.05, tick) end
     end
     tick()
 end
@@ -1693,7 +1693,7 @@ function ShelfView:_startSync(handle)
         local more = job:step()
         n = n + 1
         if n % 4 == 0 and more then self:_refresh() end
-        if more then UIManager:scheduleIn(more == "wait" and 0.5 or 0.05, tick) end
+        if more then UIManager:scheduleIn(more == "wait" and 0.2 or 0.05, tick) end
     end
     self:_refresh()
     UIManager:scheduleIn(0.1, tick)
@@ -1915,6 +1915,26 @@ function ShelfView:_actTestNetwork()
     end)
 end
 
+-- Délai avant la veille : c'est celui de KOReader (extension AutoSuspend), en secondes ; rien si elle est absente.
+local SLEEP_DELAYS = { 5 * 60, 15 * 60, 30 * 60 }
+
+function ShelfView:_sleepDelay()
+    local as = self.ui and self.ui.autosuspend
+    return as and as._start and as._unschedule and tonumber(as.auto_suspend_timeout_seconds) or nil
+end
+
+function ShelfView:_actSleepDelay()
+    local as, now = self.ui.autosuspend, self:_sleepDelay()
+    local nxt = SLEEP_DELAYS[1]
+    for _, d in ipairs(SLEEP_DELAYS) do if d > now then nxt = d; break end end
+    G_reader_settings:saveSetting("auto_suspend_timeout_seconds", nxt)
+    as.auto_suspend_timeout_seconds = nxt
+    as:_unschedule()
+    as:_start()
+    if as._unschedule_kindle then as:_unschedule_kindle(); as:_start_kindle() end
+    self:_refresh()
+end
+
 function ShelfView:_actRestoreWifi()
     G_reader_settings:saveSetting("auto_restore_wifi", not G_reader_settings:isTrue("auto_restore_wifi"))
     self:_refresh()
@@ -2059,6 +2079,12 @@ function ShelfView:_settingsRows()
         add{ tag = "cleaning", label = "Nettoyer l'écran", value = n == 1 and "À chaque page" or string.format(tr("Toutes les %d pages"), n),
              hint = "Efface les traces des pages précédentes. Plus souvent : plus net, mais l'écran clignote.",
              fn = function() Settings.next_cleaning(); self:_refresh() end }
+        local delay = self:_sleepDelay()
+        if delay then
+            add{ tag = "sleep_delay", label = "Mise en veille",
+                 value = delay > 0 and string.format(tr("Après %d min"), math.floor(delay / 60 + 0.5)) or "Jamais",
+                 hint = "Quand tu ne touches plus la liseuse.", fn = function() self:_actSleepDelay() end }
+        end
         add{ kind = "toggle", tag = "sleep", label = "Couverture en veille", on = self:_sleepCover(),
              hint = "Affiche la couverture du livre en cours quand la liseuse est en veille.", fn = function() self:_actSleep() end }
     elseif page == "content" then

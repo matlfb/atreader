@@ -723,6 +723,9 @@ function Sync.new_articles_job(dir, hooks)
         save = function(list, skip, complete)
             if patch_cache(dir, { articles = list, skip_feeds = skip }) then hooks.on_saved(complete) end
         end,
+        save_early = function(list)
+            if patch_cache(dir, { articles = list }) then hooks.on_saved(nil) end
+        end,
     }
     add_step(job, hooks)
     return job

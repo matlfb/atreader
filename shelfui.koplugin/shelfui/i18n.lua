@@ -75,6 +75,8 @@ local EN = {
     ["Connecte d'abord ton compte atproto : Réglages > Comptes."] = "Connect your atproto account first: Settings > Accounts.",
     ["C'est noté. Ça partira au retour du Wi-Fi."] = "Noted. It will be sent when Wi-Fi is back.", ["À envoyer"] = "To send",
     ["Fait sans Wi-Fi. Partira tout seul au retour du réseau, avec la date d'origine."] = "Done without Wi-Fi. Sent automatically when the network is back, with the original date.",
+    ["Mise en veille"] = "Sleep", ["Après %d min"] = "After %d min",
+    ["Quand tu ne touches plus la liseuse."] = "When you stop touching the device.",
     ["Nettoyer l'écran"] = "Clean the screen", ["À chaque page"] = "Every page", ["Toutes les %d pages"] = "Every %d pages",
     ["Efface les traces des pages précédentes. Plus souvent : plus net, mais l'écran clignote."] = "Clears traces of previous pages. More often: sharper, but the screen flashes.",
     ["Retirer ce livre de ta liste à lire ?"] = "Remove this book from your to-read list?",

@@ -10,20 +10,28 @@ local Articles = {}
 local MAX_PER_FEED, MAX_AGE, MAX_ARTICLES = 3, 45 * 86400, 40
 local MAX_IMAGES, IMG_W, THUMB_W = 6, 560, 240
 local MAX_BYTES = 4 * 1024 * 1024
-local FEED_WORKERS = 5
+local FEED_WORKERS = 6        -- davantage sature les petites liseuses
+local EARLY = 5               -- secondes avant d'afficher les nouveautés déjà reçues
+local FEED_ITEMS = 6          -- articles lus en tête d'un flux : le reste n'est pas téléchargé
+local HOUR, DAY = 3600, 86400
 local IMAGES_TIME = 20      -- secondes consacrées aux images d'un article, au plus
 Articles.UA = "Mozilla/5.0 (compatible; shelfui-sync/0.1)"
 
 -- Réseau : suit les redirections, limite la durée et la taille. Remplaçable dans les tests.
-function Articles.fetch(url, timeout)
+-- enough(morceau) : facultatif, renvoie true quand on en a reçu assez ; le téléchargement s'arrête là.
+function Articles.fetch(url, timeout, enough)
     local http, https = require("socket.http"), require("ssl.https")
     local socket_url = require("socket.url")
     local ok_su, socketutil = pcall(require, "socketutil")
     for _ = 1, 6 do
-        local chunks, size, start = {}, 0, os.time()
+        local chunks, size, start, stopped = {}, 0, os.time(), false
         local function sink(chunk)
             if chunk then
                 size = size + #chunk
+                if enough and enough(chunk) then
+                    chunks[#chunks + 1], stopped = chunk, true
+                    return nil, "assez"
+                end
                 if size > MAX_BYTES then return nil, "trop gros" end
                 if os.time() - start > 30 then return nil, "trop lent" end
                 chunks[#chunks + 1] = chunk
@@ -35,6 +43,7 @@ function Articles.fetch(url, timeout)
         local ok, code, headers = lib.request{ url = url, method = "GET", sink = sink, redirect = false,
                                                headers = { ["User-Agent"] = Articles.UA } }
         if ok_su then socketutil:reset_timeout() end
+        if stopped then return table.concat(chunks), true end
         if not ok then error(tostring(code), 0) end
         if code == 200 then return table.concat(chunks) end
         local loc = headers and headers.location
@@ -480,19 +489,59 @@ function Articles.download(a, dir)
     return exists(path)
 end
 
+-- Quand revoir un flux : à chaque fois s'il a publié depuis moins de 3 jours, sinon une ou deux fois par jour.
+-- Un flux en panne est retenté la fois suivante, puis deux fois par jour. Renvoie 0 pour « à chaque fois ».
+function Articles.next_check(now, latest, fails)
+    if fails then return fails < 2 and 0 or now + 12 * HOUR end
+    local idle = now - latest
+    if idle < 3 * DAY then return 0 end
+    return now + (idle < 30 * DAY and 12 or 24) * HOUR
+end
+
+-- Limite la liste (du plus récent au plus ancien). Les plus récents restent toujours ; au-delà, seuls restent les
+-- articles déjà téléchargés et les lectures standard.site, jusqu'à deux fois la limite.
+function Articles.trim(list, downloaded)
+    local out = {}
+    for i, a in ipairs(list) do
+        if #out >= 2 * MAX_ARTICLES then break end
+        if i <= MAX_ARTICLES or a.source ~= "rss" or downloaded(a) then out[#out + 1] = a end
+    end
+    return out
+end
+
 -- Liste des articles ----------------------------------------------------------------
 -- ctx : { push, advance, expect, json, mkdir, dir (dossier d'atreader), did, pds, pds_of, iso_to_ts, now,
 --         previous (articles déjà connus), skip_feeds (podcasts déjà repérés), save(liste, skip_feeds) }
 
+-- Compte les articles reçus, même quand une balise de fin est coupée entre deux morceaux.
+function Articles.enough_items(n)
+    local tail, count = "", 0
+    return function(chunk)
+        local data = tail .. chunk
+        for _ in data:gmatch("</item>") do count = count + 1 end
+        for _ in data:gmatch("</entry>") do count = count + 1 end
+        tail = data:sub(-7)
+        -- une balise entière gardée en fin de morceau serait comptée deux fois
+        if tail:sub(-7) == "</item>" then tail = "" end
+        return count >= n
+    end
+end
+
 local function read_feed(ctx, job)
     local dir = ctx.dir .. "/articles"
-    local title, podcast, items = Articles.parse_feed(Articles.fetch(job.url, 8), ctx.iso_to_ts)
+    local data, cut = Articles.fetch(job.url, 8, Articles.enough_items(FEED_ITEMS))
+    local title, podcast, items = Articles.parse_feed(data, ctx.iso_to_ts)
     if podcast then return { podcast = true } end
+    if cut and #items > 1 and items[1].ts < items[#items].ts then      -- rangé du plus ancien au plus récent : il faut tout lire
+        title, podcast, items = Articles.parse_feed(Articles.fetch(job.url, 8), ctx.iso_to_ts)
+    end
     table.sort(items, function(x, y) return x.ts > y.ts end)
-    local out = {}
+    local out, latest = {}, items[1] and items[1].ts or 0
     for _, it in ipairs(items) do
         if #out >= MAX_PER_FEED or (it.ts > 0 and ctx.now - it.ts > MAX_AGE) then break end
         if it.title ~= "" and it.url and it.url ~= "" then
+            local old = ctx.known and ctx.known[Articles.file_name(it)]
+            if old then out[#out + 1] = old goto continue end        -- déjà dans la liste : rien à refaire
             local text = strip(it.body)
             local _, count = text:gsub("%S+", "")
             local a = { source = "rss", pub = job.title or title, title = strip(it.title, 140), excerpt = strip(it.body, 150),
@@ -505,8 +554,9 @@ local function read_feed(ctx, job)
             end
             out[#out + 1] = a
         end
+        ::continue::
     end
-    return { items = out }
+    return { items = out, latest = latest }
 end
 
 -- Retire les fichiers des articles sortis de la liste, avec leurs images.
@@ -544,12 +594,25 @@ end
 function Articles.schedule(ctx)
     local dir = ctx.dir .. "/articles"
     local found, answered = {}, 0
+    -- ce qu'on sait de chaque flux ou document : { next = prochaine visite, fails = échecs de suite }
+    local state_file = ctx.dir .. "/feeds.lua"
+    local chunk = loadfile(state_file)
+    local ok_state, state = pcall(chunk or function() return {} end)
+    if not ok_state or type(state) ~= "table" then state = {} end
+    local known = {}
+    for _, a in ipairs(ctx.previous or {}) do if a.file then known[a.file] = a end end
+    ctx.known = known
+    -- due : à visiter maintenant ? (une horloge reculée ne bloque rien)
+    local function due(key)
+        local s = state[key]
+        return not (s and s.next and ctx.now < s.next and s.next - ctx.now < 8 * DAY and (not s.file or known[s.file]))
+    end
     local function records(collection)
         local ok, r = pcall(function()
             return ctx.json().decode(Articles.fetch(ctx.pds .. "/xrpc/com.atproto.repo.listRecords?repo=" .. ctx.did
                 .. "&collection=" .. collection .. "&limit=100"))
         end)
-        return ok and type(r) == "table" and type(r.records) == "table" and r.records or {}
+        return ok and type(r) == "table" and type(r.records) == "table" and { records = r.records } or nil
     end
     -- les nouveaux d'abord, puis ceux déjà connus (un flux en panne ne fait rien disparaître)
     local function merged()
@@ -566,51 +629,105 @@ function Articles.schedule(ctx)
             if a.source ~= "rss" or ctx.now - (a.ts or 0) < MAX_AGE then add(a) end
         end
         table.sort(out, function(x, y) return (x.ts or 0) > (y.ts or 0) end)
-        -- trop d'articles : on retire les plus anciens, en gardant ceux téléchargés (dans une limite de deux fois plus)
-        for _, limit in ipairs({ MAX_ARTICLES, 2 * MAX_ARTICLES }) do
-            for i = #out, 1, -1 do
-                if #out <= limit then break end
-                if out[i].source == "rss" and (limit > MAX_ARTICLES or not exists(dir .. "/" .. out[i].file)) then table.remove(out, i) end
-            end
-        end
-        return out
+        return Articles.trim(out, function(a) return exists(dir .. "/" .. a.file) end)
     end
 
     ctx.push("abonnements", function()
         ctx.mkdir(dir); ctx.mkdir(dir .. "/img")
-        local jobs = {}
-        for _, c in ipairs({ "pub.leaflet.interactions.recommend", "app.standard-reader.read" }) do
-            for _, r in ipairs(records(c)) do
-                local did, col, rkey = tostring(r.value and r.value.subject or ""):match("^at://([^/]+)/([^/]+)/([^/]+)$")
-                if did then jobs[#jobs + 1] = { did = did, col = col, rkey = rkey } end
+        -- chargés une fois ici plutôt que dans chaque processus lancé
+        for _, m in ipairs({ "socket.http", "ssl.https", "socket.url", "socketutil" }) do pcall(require, m) end
+        local tmp = dir .. (ctx.tmp or "/.feed_")
+        local DOCS, FEEDS = { "pub.leaflet.interactions.recommend", "app.standard-reader.read" }, "app.skyreader.feed.subscription"
+        local lists = {}
+        local poll_lists = Articles.pool({ DOCS[1], DOCS[2], FEEDS }, 3, 25, tmp .. "list_", records,
+            function(name, r) lists[name] = r and r.records or {} end)
+        local jobs, total, poll = {}, 0, nil
+        local fresh, began, shown = 0, os.time(), false
+
+        local function start()
+            local seen = {}
+            local function add(job)
+                if seen[job.key] then return end
+                seen[job.key] = true
+                total = total + 1
+                if due(job.key) then jobs[#jobs + 1] = job end
             end
-        end
-        for _, r in ipairs(records("app.skyreader.feed.subscription")) do
-            local v = r.value or {}
-            local url = v.feedUrl
-            if type(url) == "string" and url:match("^https?://") and not url:find("youtube.com", 1, true)
-                and not url:find("youtu.be", 1, true) and not ctx.skip_feeds[url] then
-                jobs[#jobs + 1] = { url = url, title = type(v.title) == "string" and v.title or nil }
+            for _, c in ipairs(DOCS) do
+                for _, r in ipairs(lists[c]) do
+                    local uri = tostring(r.value and r.value.subject or "")
+                    local did, col, rkey = uri:match("^at://([^/]+)/([^/]+)/([^/]+)$")
+                    if did then add{ key = uri, did = did, col = col, rkey = rkey } end
+                end
             end
+            for _, r in ipairs(lists[FEEDS]) do
+                local v = r.value or {}
+                local url = v.feedUrl
+                if type(url) == "string" and url:match("^https?://") and not url:find("youtube.com", 1, true)
+                    and not url:find("youtu.be", 1, true) and not ctx.skip_feeds[url] then
+                    add{ key = url, url = url, title = type(v.title) == "string" and v.title or nil }
+                end
+            end
+            for key in pairs(state) do if not seen[key] then state[key] = nil end end
+            -- les flux les plus actifs d'abord : leurs nouveautés s'affichent sans attendre les autres
+            local rank = {}
+            for i, job in ipairs(jobs) do rank[job] = (state[job.key] and state[job.key].latest or 0) - i end
+            table.sort(jobs, function(x, y) return rank[x] > rank[y] end)
+            ctx.expect(#jobs)
+            poll = Articles.pool(jobs, FEED_WORKERS, 25, tmp, function(job)
+                if job.url then return read_feed(ctx, job) end
+                local a = Articles.document(ctx, job.did, job.col, job.rkey)
+                a.file = Articles.file_name(a)
+                return { items = { a }, doc = a.file }
+            end, function(job, r)
+                ctx.advance(1)
+                if not r then
+                    job.failed = true
+                    return
+                end
+                answered = answered + 1
+                if r.podcast then ctx.skip_feeds[job.url] = true end
+                state[job.key] = r.doc and { next = ctx.now + 7 * DAY, file = r.doc }
+                    or not r.podcast and { next = Articles.next_check(ctx.now, r.latest or 0), latest = r.latest } or nil
+                for _, a in ipairs(r.items or {}) do
+                    found[#found + 1] = a
+                    if not known[a.file] then fresh = fresh + 1 end
+                end
+            end)
         end
-        ctx.expect(#jobs)
-        local poll = Articles.pool(jobs, FEED_WORKERS, 25, dir .. (ctx.tmp or "/.feed_"), function(job)
-            if job.url then return read_feed(ctx, job) end
-            local a = Articles.document(ctx, job.did, job.col, job.rkey)
-            a.file = Articles.file_name(a)
-            return { items = { a } }
-        end, function(job, r)
-            ctx.advance(1)
-            if not r then return end
-            answered = answered + 1
-            if r.podcast then ctx.skip_feeds[job.url] = true end
-            for _, a in ipairs(r.items or {}) do found[#found + 1] = a end
+
+        ctx.push("flux", function()
+            if not poll then
+                if poll_lists() then return "wait" end
+                start()
+            end
+            local more = poll()
+            if more and not shown and ctx.save_early and fresh > 0 and os.time() - began >= EARLY
+                and not (ctx.cancelled and ctx.cancelled()) then
+                shown = true
+                ctx.save_early(merged(), ctx.skip_feeds)
+            end
+            if more then return "wait" end
         end)
-        ctx.push("flux", function() if poll() then return "wait" end end)
         ctx.push("articles", function()
             if ctx.cancelled and ctx.cancelled() then return end
+            local complete = total > 0 and answered >= #jobs / 2
+            if complete then           -- sinon c'est notre réseau qui est en cause, pas les sites
+                for _, job in ipairs(jobs) do
+                    if job.failed then
+                        local fails = (state[job.key] and state[job.key].fails or 0) + 1
+                        state[job.key] = { fails = fails, next = Articles.next_check(ctx.now, 0, fails) }
+                    end
+                end
+            end
             local list = merged()
-            ctx.save(list, ctx.skip_feeds, #jobs > 0 and answered >= #jobs / 2)
+            ctx.save(list, ctx.skip_feeds, complete)
+            if total > 0 then
+                local f = io.open(state_file .. ".new", "wb")
+                if f then
+                    f:write("return ", require("shelfui/sync").serialize(state), "\n"); f:close()
+                    os.rename(state_file .. ".new", state_file)
+                end
+            end
             pcall(clean_files, dir, list)
         end)
     end)
