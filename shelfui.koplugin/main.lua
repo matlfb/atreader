@@ -70,8 +70,11 @@ function ShelfUI:_neighbour(step)
     local read = require("shelfui/settings").get("articles_read", {})
     local ok_net, NetworkMgr = pcall(require, "ui/network/manager")
     local online = ok_net and NetworkMgr:isOnline()
+    -- l'article suivant reste dans la section d'où l'on vient (RSS, AT Proto…)
+    local ShelfView = require("shelfui/view")
+    local section = ShelfView.art_place and ShelfView.art_place.filter or "all"
     for _, a in ipairs(Data.get_articles()) do
-        if a.file then
+        if a.file and (ShelfView.inSection(a, section) or a.file == self.ui.document.file) then
             local fh = io.open(a.file, "rb")
             if fh then
                 fh:close()

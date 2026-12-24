@@ -44,7 +44,8 @@ A black frame shows where you are.
 
 ## With an atproto account (optional)
 - **BookHive**: your library and reading progress, recommendations based on the genres you read, and a "To read" button.
-- **Articles**: your RSS subscriptions (from Skyreader records) and standard.site documents you read or recommended.
+- **Articles**: your RSS subscriptions (from Skyreader records), the latest posts of the standard.site publications you
+  follow (pckt, leaflet, offprint and others), and standard.site documents you read or recommended.
   The list refreshes on its own, at most once an hour, or when you tap the arrows icon. Text is downloaded when you
   open an article, then kept on the device. Feeds that have been quiet for a few days are
   checked once or twice a day, so a new article there can take up to a day to appear.

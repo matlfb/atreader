@@ -1,6 +1,7 @@
 -- Articles récupérés par la liseuse elle-même (même logique que mac/articles.py), lecture publique :
 --  - abonnements RSS du compte (app.skyreader.feed.subscription), sans podcasts ni vidéos ;
---  - documents standard.site recommandés ou lus (leaflet, pckt, offprint).
+--  - derniers articles des publications standard.site suivies (leaflet, pckt, offprint…) ;
+--  - documents standard.site recommandés ou lus.
 -- L'actualisation ne récupère que la liste (titres, résumés, dates). Le texte et les images d'un article sont
 -- téléchargés quand on l'ouvre, puis gardés pour lire hors ligne.
 -- Le travail réseau se fait dans des processus à part, plusieurs à la fois : l'écran ne se fige pas.
@@ -8,6 +9,7 @@
 local Articles = {}
 
 local MAX_PER_FEED, MAX_AGE, MAX_ARTICLES = 3, 45 * 86400, 40
+local PUB_PAGE, MAX_AGE_PUB = 25, 365 * 86400      -- publications suivies : elles publient moins souvent que les flux
 local MAX_IMAGES, IMG_W, THUMB_W = 6, 560, 240
 local MAX_BYTES = 4 * 1024 * 1024
 local FEED_WORKERS = 6        -- davantage sature les petites liseuses
@@ -499,12 +501,16 @@ function Articles.next_check(now, latest, fails)
 end
 
 -- Limite la liste (du plus récent au plus ancien). Les plus récents restent toujours ; au-delà, seuls restent les
--- articles déjà téléchargés et les lectures standard.site, jusqu'à deux fois la limite.
+-- articles déjà téléchargés et ceux de standard.site, chacun jusqu'à deux fois la limite.
 function Articles.trim(list, downloaded)
-    local out = {}
+    local out, rss, docs = {}, 0, 0
     for i, a in ipairs(list) do
-        if #out >= 2 * MAX_ARTICLES then break end
-        if i <= MAX_ARTICLES or a.source ~= "rss" or downloaded(a) then out[#out + 1] = a end
+        local is_rss = a.source == "rss"
+        local n = is_rss and rss or docs
+        if i <= MAX_ARTICLES or (n < 2 * MAX_ARTICLES and (not is_rss or downloaded(a))) then
+            out[#out + 1] = a
+            if is_rss then rss = rss + 1 else docs = docs + 1 end
+        end
     end
     return out
 end
@@ -626,7 +632,8 @@ function Articles.schedule(ctx)
         end
         for _, a in ipairs(found) do add(a) end
         for _, a in ipairs(ctx.previous or {}) do
-            if a.source ~= "rss" or ctx.now - (a.ts or 0) < MAX_AGE then add(a) end
+            local left = a.sub and ctx.subs and not ctx.subs[a.sub]       -- publication qu'on ne suit plus
+            if not left and (a.source ~= "rss" or ctx.now - (a.ts or 0) < MAX_AGE) then add(a) end
         end
         table.sort(out, function(x, y) return (x.ts or 0) > (y.ts or 0) end)
         return Articles.trim(out, function(a) return exists(dir .. "/" .. a.file) end)
@@ -638,9 +645,13 @@ function Articles.schedule(ctx)
         for _, m in ipairs({ "socket.http", "ssl.https", "socket.url", "socketutil" }) do pcall(require, m) end
         local tmp = dir .. (ctx.tmp or "/.feed_")
         local DOCS, FEEDS = { "pub.leaflet.interactions.recommend", "app.standard-reader.read" }, "app.skyreader.feed.subscription"
+        local SUBS = "site.standard.graph.subscription"
         local lists = {}
-        local poll_lists = Articles.pool({ DOCS[1], DOCS[2], FEEDS }, 3, 25, tmp .. "list_", records,
-            function(name, r) lists[name] = r and r.records or {} end)
+        local poll_lists = Articles.pool({ DOCS[1], DOCS[2], FEEDS, SUBS }, 4, 25, tmp .. "list_", records,
+            function(name, r)
+                lists[name] = r and r.records or {}
+                if name == SUBS and r then ctx.subs = {} end
+            end)
         local jobs, total, poll = {}, 0, nil
         local fresh, began, shown = 0, os.time(), false
 
@@ -659,6 +670,14 @@ function Articles.schedule(ctx)
                     if did then add{ key = uri, did = did, col = col, rkey = rkey } end
                 end
             end
+            for _, r in ipairs(lists[SUBS]) do
+                local uri = tostring(r.value and r.value.publication or "")
+                local did, col, rkey = uri:match("^at://([^/]+)/([^/]+)/([^/]+)$")
+                if did then
+                    if ctx.subs then ctx.subs[uri] = true end
+                    add{ key = uri, pub = uri, did = did, col = col, rkey = rkey }
+                end
+            end
             for _, r in ipairs(lists[FEEDS]) do
                 local v = r.value or {}
                 local url = v.feedUrl
@@ -675,6 +694,7 @@ function Articles.schedule(ctx)
             ctx.expect(#jobs)
             poll = Articles.pool(jobs, FEED_WORKERS, 25, tmp, function(job)
                 if job.url then return read_feed(ctx, job) end
+                if job.pub then return Articles.publication(ctx, job) end
                 local a = Articles.document(ctx, job.did, job.col, job.rkey)
                 a.file = Articles.file_name(a)
                 return { items = { a }, doc = a.file }
@@ -733,31 +753,77 @@ function Articles.schedule(ctx)
     end)
 end
 
--- Document standard.site : le texte vient de sa page web, les informations de son record.
-function Articles.document(ctx, did, col, rkey)
-    local function record(d, c, k)
-        local pds = ctx.pds_of(d)
-        local r = ctx.json().decode(Articles.fetch(pds .. "/xrpc/com.atproto.repo.getRecord?repo=" .. d .. "&collection=" .. c .. "&rkey=" .. k))
-        return r.value, pds
+-- Documents standard.site : le texte vient de leur page web, les informations de leur record.
+local function get_record(ctx, pds, d, c, k)
+    return ctx.json().decode(Articles.fetch(pds .. "/xrpc/com.atproto.repo.getRecord?repo=" .. d .. "&collection=" .. c .. "&rkey=" .. k)).value
+end
+
+-- D'où vient l'article : le format de son contenu d'abord (un blog pckt peut avoir son propre domaine), puis l'adresse.
+function Articles.platform(doc, host)
+    local kind = type(doc.content) == "table" and tostring(doc.content["$type"] or "") or ""
+    for _, where in ipairs({ kind, host }) do
+        for _, s in ipairs({ "pckt", "leaflet", "offprint" }) do if where:find(s, 1, true) then return s end end
     end
-    local doc, pds = record(did, col, rkey)
+    return "web"
+end
+
+-- Les polices de la liseuse n'ont pas les emojis : ils s'afficheraient en carrés.
+local function no_emoji(v)
+    return (v:gsub("[\240-\244][\128-\191]+", ""):gsub("\239\184\143", ""):gsub("%s+", " "):gsub("%s+$", ""))
+end
+
+local function doc_article(ctx, doc, pds, did, name, root)
+    root = type(root) == "string" and root or ""
+    name = type(name) == "string" and no_emoji(name) or nil
+    if not root:match("^https?://") and root ~= "" then root = "https://" .. root end
+    local host = root:match("^https?://([^/]+)") or ""
+    local link = type(doc.coverImage) == "table" and type(doc.coverImage.ref) == "table" and doc.coverImage.ref["$link"]
+    local path = type(doc.path) == "string" and doc.path or ""
+    if path ~= "" and path:sub(1, 1) ~= "/" then path = "/" .. path end
+    return { source = Articles.platform(doc, host), title = no_emoji(tostring(doc.title or "?")),
+             pub = name and name ~= "" and name or (host ~= "" and host) or "standard.site",
+             excerpt = strip(type(doc.description) == "string" and doc.description or "", 150),
+             ts = Articles.to_ts(doc.publishedAt, ctx.iso_to_ts),
+             url = root ~= "" and (root:gsub("/$", "") .. path) or nil,
+             thumb_url = link and (pds .. "/xrpc/com.atproto.sync.getBlob?did=" .. did .. "&cid=" .. link) or nil }
+end
+
+function Articles.document(ctx, did, col, rkey)
+    local pds = ctx.pds_of(did)
+    local doc = get_record(ctx, pds, did, col, rkey)
     local site, name, root = tostring(doc.site or ""), nil, nil
     local sd, sc, sk = site:match("^at://([^/]+)/([^/]+)/([^/]+)$")
     if sd then
-        local pub = record(sd, sc, sk)
+        local pub = get_record(ctx, sd == did and pds or ctx.pds_of(sd), sd, sc, sk)
         name, root = pub.name, pub.url
     else root = site end
-    root = tostring(root or "")
-    if not root:match("^https?://") and root ~= "" then root = "https://" .. root end
-    local host = root:match("^https?://([^/]+)") or ""
-    local source = "leaflet"
-    for _, s in ipairs({ "pckt", "offprint" }) do if host:find(s, 1, true) then source = s end end
-    local link = type(doc.coverImage) == "table" and type(doc.coverImage.ref) == "table" and doc.coverImage.ref["$link"]
-    return { source = source, pub = name or (host ~= "" and host) or "standard.site", title = tostring(doc.title or "?"),
-             excerpt = strip(type(doc.description) == "string" and doc.description or "", 150),
-             ts = Articles.to_ts(doc.publishedAt, ctx.iso_to_ts),
-             url = root ~= "" and (root:gsub("/$", "") .. tostring(doc.path or "")) or nil,
-             thumb_url = link and (pds .. "/xrpc/com.atproto.sync.getBlob?did=" .. did .. "&cid=" .. link) or nil }
+    return doc_article(ctx, doc, pds, did, name, root)
+end
+
+-- Derniers articles d'une publication suivie. Un compte peut en avoir plusieurs : on ne garde que ceux de celle-ci.
+function Articles.publication(ctx, job)
+    local pds = ctx.pds_of(job.did)
+    local pub = get_record(ctx, pds, job.did, job.col, job.rkey)
+    local out, cursor = {}, nil
+    for _ = 1, 3 do
+        local r = ctx.json().decode(Articles.fetch(pds .. "/xrpc/com.atproto.repo.listRecords?repo=" .. job.did
+            .. "&collection=site.standard.document&limit=" .. PUB_PAGE .. (cursor and "&cursor=" .. cursor or "")))
+        for _, rec in ipairs(r.records or {}) do
+            local doc = rec.value
+            if type(doc) == "table" and doc.site == job.pub then
+                local a = doc_article(ctx, doc, pds, job.did, pub.name, pub.url)
+                if a.url and ctx.now - (a.ts or 0) < MAX_AGE_PUB then
+                    a.sub, a.file = job.pub, Articles.file_name(a)
+                    out[#out + 1] = a
+                end
+            end
+        end
+        cursor = type(r.cursor) == "string" and r.cursor:gsub("[^%w%-_%.~]", function(c) return ("%%%02X"):format(c:byte()) end) or nil
+        if #out > 0 or not cursor or #(r.records or {}) < PUB_PAGE then break end
+    end
+    table.sort(out, function(x, y) return (x.ts or 0) > (y.ts or 0) end)
+    for i = #out, MAX_PER_FEED + 1, -1 do out[i] = nil end
+    return { items = out, latest = out[1] and out[1].ts or 0 }
 end
 
 return Articles

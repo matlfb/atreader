@@ -47,4 +47,39 @@ for _, close in ipairs({ "</item>", "</entry>" }) do
         assert(n >= 6 and n <= 6 + math.ceil(size / #close), close .. " taille " .. size .. " : " .. n)
     end
 end
+
+-- plateforme : le format du contenu passe avant l'adresse
+assert(Articles.platform({ content = { ["$type"] = "blog.pckt.content" } }, "brookie.blog") == "pckt")
+assert(Articles.platform({ content = { ["$type"] = "pub.leaflet.content" } }, "blog.exemple.fr") == "leaflet")
+assert(Articles.platform({}, "notes.pckt.blog") == "pckt" and Articles.platform({}, "exemple.fr") == "web")
+
+-- publication suivie : seulement ses articles, les plus récents, même s'il faut aller à la page suivante
+local PUB, day = "at://did:x/site.standard.publication/p1", 86400
+local pages, asked = {}, 0
+pages[1] = { cursor = "c1", records = {} }
+for i = 1, 25 do pages[1].records[i] = { value = { site = "at://did:x/site.standard.publication/autre", title = "non", path = "/n" .. i, publishedAt = 999 } } end
+pages[2] = { records = {} }
+for i = 1, 5 do pages[2].records[i] = { value = { site = PUB, title = "t" .. i, path = "/a" .. i, publishedAt = 1000 - i,
+    content = { ["$type"] = "blog.pckt.content" } } } end
+pages[2].records[6] = { value = { site = PUB, title = "vieux", path = "/v", publishedAt = 100 } }
+package.preload["ffi/sha2"] = package.preload["ffi/sha2"] or function()      -- absent hors de KOReader
+    local function h(s) return (s:gsub(".", function(c) return ("%02x"):format(c:byte()) end)) end
+    return { md5 = h, sha1 = h, sha256 = h }
+end
+local real_fetch, real_ts = Articles.fetch, Articles.to_ts
+Articles.fetch = function(url)
+    if url:find("getRecord", 1, true) then return { value = { name = "Mon blog 📝", url = "https://mon.blog/" } } end
+    asked = asked + 1; return pages[asked]
+end
+Articles.to_ts = function(v) return v * day end
+local res = Articles.publication({ now = 1000 * day, pds_of = function() return "https://pds" end,
+    json = function() return { decode = function(v) return v end } end }, { did = "did:x", col = "c", rkey = "p1", pub = PUB })
+Articles.fetch, Articles.to_ts = real_fetch, real_ts
+assert(asked == 2 and #res.items == 3 and res.latest == 999 * day)
+assert(res.items[1].title == "t1" and res.items[1].source == "pckt" and res.items[1].url == "https://mon.blog/a1" and res.items[1].sub == PUB and res.items[1].pub == "Mon blog")
+
+-- beaucoup de flux téléchargés ne chassent pas les articles des publications suivies
+l = list(150); for i = 1, 20 do l[#l + 1] = { file = 1000 + i, source = "pckt" } end
+r = Articles.trim(l, function() return true end)
+assert(#r == 100 and has(r, 1020))
 print("ARTICLES OK")

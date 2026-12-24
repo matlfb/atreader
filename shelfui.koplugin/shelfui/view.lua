@@ -36,10 +36,9 @@ local TABS = {
 local ART_FILTERS = {
     { id = "all", label = "Tout" },
     { id = "rss", label = "RSS" },
-    { id = "pckt", label = "pckt" },
-    { id = "leaflet", label = "leaflet" },
-    { id = "offprint", label = "offprint" },
+    { id = "atproto", label = "AT Proto" },      -- pckt, leaflet, offprint et les autres blogs standard.site
 }
+local function art_group(a) return a.source == "rss" and "rss" or "atproto" end
 local ACT_FILTERS = {
     { id = "friends", label = "Abonnés" },
     { id = "everyone", label = "Everyone" },
@@ -92,6 +91,11 @@ function ShelfView:init()
     self.activity = Data.get_activity()
     self.everyone = Data.get_everyone()
     self.articles = Data.get_articles()
+    local place = self.tab == "articles" and ShelfView.art_place      -- retour d'un article : même section, même endroit
+    if place then
+        self.art_filter, self.scroll.articles = place.filter, place.scroll
+        if #self:_visibleArticles() == 0 then self.art_filter, self.scroll.articles = "all", 0 end
+    end
     if Device:hasKeys() then
         self.key_events.KeyBack = { { "Back" } }
         self.key_events.KeyGear = { { "Menu" } }
@@ -399,7 +403,7 @@ function ShelfView:_nonEmpty(items, list, field)
         local keep = (it.id == "all")
         if not keep then
             for _, x in ipairs(list) do
-                if x[field] == it.id then keep = true break end
+                if (type(field) == "function" and field(x) or x[field]) == it.id then keep = true break end
             end
         end
         if keep then out[#out + 1] = it end
@@ -927,6 +931,7 @@ end
 function ShelfView:_openArticle(a)
     if not a.file then return self:_notify(tr("Article indisponible hors ligne") .. " : " .. a.title) end
     local function open()
+        ShelfView.art_place = { filter = self.art_filter, scroll = self.scroll.articles or 0 }
         self:_markRead(a)
         self:_openFile(a.file)
     end
@@ -950,10 +955,12 @@ function ShelfView.fetchArticle(a, fn)
     if ok_net then NetworkMgr:runWhenOnline(go) else go() end
 end
 
+function ShelfView.inSection(a, filter) return filter == "all" or art_group(a) == filter end
+
 function ShelfView:_visibleArticles()
     local unread, read = {}, {}
     for _, a in ipairs(self.articles) do
-        if self.art_filter == "all" or a.source == self.art_filter then
+        if ShelfView.inSection(a, self.art_filter) then
             table.insert(self:_isRead(a) and read or unread, a)
         end
     end
@@ -1070,7 +1077,7 @@ function ShelfView:_drawArticles(bb)
     end
     self:_finishScroll(bb, "articles", top, function()
         self:_drawHeader(bb, "Articles")
-        local chips = self:_nonEmpty(ART_FILTERS, self.articles, "source")
+        local chips = self:_nonEmpty(ART_FILTERS, self.articles, art_group)
         self:_chips(bb, chips, self.art_filter, p(83), function(id)
             self.art_filter = id
             self.scroll.articles = 0
