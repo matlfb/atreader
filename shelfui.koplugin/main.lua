@@ -29,6 +29,7 @@ function ShelfUI:init()
     Settings.migrate_progress()
     Settings.apply_all()              -- rien avant ton choix au premier lancement
     require("shelfui/keyboard").install()
+    require("shelfui/sleep").install()
     if require("shelfui/outbox").count() > 0 then require("shelfui/outbox").network_back() end
     self:onDispatcherRegisterActions()
     if self.ui and self.ui.menu then

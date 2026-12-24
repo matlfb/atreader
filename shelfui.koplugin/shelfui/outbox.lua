@@ -40,12 +40,6 @@ function Outbox.add(item)
     return item.id
 end
 
-function Outbox.drop(key)
-    local l = list()
-    for i = #l, 1, -1 do if l[i].key == key then table.remove(l, i) end end
-    Settings.set("outbox", l)
-end
-
 -- Fiche d'un livre sur ton compte, ou nil.
 local function find_book(did, get, hive_id)
     local cursor

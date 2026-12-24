@@ -49,9 +49,7 @@ local LIB_FILTERS = {
     { id = "toread", label = "À lire" },
     { id = "read", label = "Lus" },
 }
-local LIB_PER_PAGE = 6
 local BOOK_EXT = { epub = 1, pdf = 1, mobi = 1, azw3 = 1, azw = 1, cbz = 1, fb2 = 1, djvu = 1, txt = 1, kepub = 1, kfx = 1, prc = 1, rtf = 1, html = 1 }
-local ART_PER_PAGE = 4
 
 local Keys = require("shelfui/keys")
 local articles_job, articles_try = nil, 0      -- actualisation des articles en cours, et dernier essai
@@ -304,13 +302,6 @@ function ShelfView:_textbox(bb, str, x, y, w, h, size, o)
     }
     tb:paintTo(bb, self._ox + x, self._oy + y)
     if tb.free then tb:free() end
-end
-
-function ShelfView:_bar(bb, x, y, w, h, p)
-    local b = self.p(2)
-    self:_fill(bb, x, y, w, h, BLACK)
-    self:_fill(bb, x + b, y + b, w - 2 * b, h - 2 * b, WHITE)
-    self:_fill(bb, x + b, y + b, math.floor((w - 2 * b) * math.max(0, math.min(1, p))), h - 2 * b, BLACK)
 end
 
 -- Titre de section : centré verticalement sur y + 14, trait à y + 40.
@@ -618,11 +609,6 @@ function ShelfView:_findFile(title)
     return best
 end
 
-function ShelfView:_readBook()
-    local sh = self.sheet
-    self:_openFile(sh and sh.file)
-end
-
 -- Ouvre un fichier (livre ou article) dans le lecteur de KOReader.
 function ShelfView:_openFile(file, opts)
     if not file then
@@ -724,13 +710,6 @@ function ShelfView:_loadDetail()
         NetworkMgr:runWhenOnline(function() UIManager:scheduleIn(0.1, go) end)
     else
         go()
-    end
-end
-
-function ShelfView:_pageLabel(bb, page, pages, y)
-    if pages > 1 then
-        self:_text(bb, string.format("page %d / %d", page, pages), self.W - self.p(24), 0, 15,
-            { align = "right", vc = y })
     end
 end
 
@@ -1033,7 +1012,6 @@ end
 -- Dessine la barre puis repeint le bandeau fixe par-dessus le contenu qui défile.
 function ShelfView:_finishScroll(bb, tab, top, draw_band)
     local y_nav = self.H - self.p(84)
-    local content_w = self.W
     self.W = self.fullW
     self:_drawScrollbar(bb, tab, top, y_nav)
     self:_fill(bb, 0, 0, self.W, top, WHITE)
@@ -2320,14 +2298,6 @@ function ShelfView:_shiftCarousel(delta)
     local target = math.max(1, math.min(self.car_i + delta, math.max(n, 1)))
     if target ~= self.car_i then
         self.car_i = target
-        self:_refresh()
-    end
-end
-
-function ShelfView:_shiftPage(field, count, delta)
-    local target = math.max(1, math.min(self[field] + delta, math.max(count, 1)))
-    if target ~= self[field] then
-        self[field] = target
         self:_refresh()
     end
 end

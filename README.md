@@ -18,7 +18,8 @@ shows your [BookHive](https://bookhive.buzz) library, your articles and recommen
 
 Nothing in KOReader is changed before you choose:
 - **Use the atreader interface**: a simple reading bar instead of KOReader's menus, new icons, wider margins, a short
-  bottom line, and your current book's cover as sleep screen.
+  bottom line, and your current book's cover as sleep screen
+  (or the Atmosphere @ when there is no cover to show).
 - **Keep KOReader as it is**: only the atreader pages are added.
 
 Each change can be switched off in Settings > System > KOReader integration.
@@ -97,4 +98,5 @@ The scripts in `mac/` are older tools and are no longer needed: the device now f
 
 ## License
 AGPL-3.0, like KOReader (see `LICENSE`). Icons: [Phosphor](https://phosphoricons.com), MIT
-(see `shelfui.koplugin/icons/LICENSE-Phosphor.txt`).
+(see `shelfui.koplugin/icons/LICENSE-Phosphor.txt`). The @ on the sleep screen is the
+Atmosphere logo, from [atmosphereaccount.com](https://atmosphereaccount.com).

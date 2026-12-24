@@ -5,7 +5,7 @@
 local I18N = { lang = "fr" }
 
 local EN = {
-    ["Surlignages sur atproto"] = "Highlights on atproto", ["Désactivé"] = "Off",
+    ["Surlignages sur atproto"] = "Highlights on atproto",
     ["Facultatif, désactivé par défaut. Publie chaque surlignage en public sur ton compte (Wi-Fi requis)."] = "Optional, off by default. Publishes each highlight publicly on your account (Wi-Fi required).",
     ["Connecte d'abord ton compte atproto (Connexion)."] = "Connect your atproto account first (Connection).",
     ["Enregistrer tes surlignages sur atproto (cartes Semble) ? Ceux faits à partir de maintenant seront publiés en PUBLIC sur ton compte, avec la citation du livre."] = "Save your highlights on atproto (Semble cards)? Those made from now on will be published PUBLICLY on your account, with the quote from the book.",
@@ -36,25 +36,23 @@ local EN = {
     ["Crée un mot de passe d'application dans les réglages de ton compte, pas ton vrai mot de passe."] =
         "Create an app password in your account settings, not your real password.",
     ["Synchronisation"] = "Sync", ["Actualiser maintenant"] = "Refresh now",
-    ["Jamais"] = "Never", ["Dernière synchro : %s"] = "Last sync: %s",
-    ["Synchronisation en cours…"] = "Syncing…", ["Synchronisation terminée"] = "Sync finished",
+    ["Jamais"] = "Never",
+    ["Synchronisation terminée"] = "Sync finished",
     ["Articles à jour"] = "Articles are up to date", ["Certains sites n'ont pas répondu"] = "Some sites didn't answer",
     ["Synchronisation impossible"] = "Sync failed", ["Indique d'abord ton identifiant"] = "Enter your handle first",
-    ["Lecteur BookHive (KOSync + OPDS)"] = "BookHive reader (KOSync + OPDS)",
     ["Configuré"] = "Configured", ["Non configuré"] = "Not configured",
     ["Mot de passe de synchro BookHive"] = "BookHive sync password",
     ["Tu le trouves sur bookhive.buzz, dans les réglages de synchro."] =
         "You can find it on bookhive.buzz, in the sync settings.",
     ["BookHive est configuré. Redémarre KOReader si la synchro de progression ne démarre pas."] =
         "BookHive is configured. Restart KOReader if progress sync does not start.",
-    ["Application"] = "App", ["Langue"] = "Language", ["Français"] = "Français", ["English"] = "English",
-    ["Ouvrir au démarrage"] = "Open at startup", ["Oui"] = "Yes", ["Non"] = "No",
+    ["Langue"] = "Language", ["Français"] = "Français", ["English"] = "English",
+    ["Ouvrir au démarrage"] = "Open at startup", ["Non"] = "No",
     ["Format de l'heure"] = "Clock format", ["24 heures"] = "24-hour", ["12 heures"] = "12-hour",
     ["Annuler"] = "Cancel", ["OK"] = "OK",
     ["Connexion réussie"] = "Signed in", ["Connexion refusée"] = "Sign-in refused",
-    ["Un appui long sur l'heure ferme atreader."] = "Long-press the clock to close atreader.",
     -- fiche livre
-    ["Retour"] = "Back", ["Article déjà lu : supprimé de la liseuse"] = "Already read: removed from the device", ["✓ Lu"] = "✓ Read", ["Article indisponible hors ligne"] = "Article not available offline", ["KOReader ne sait pas lire ce format"] = "KOReader cannot read this format", ["Couverture en veille"] = "Cover when asleep", ["Changer le mot de passe"] = "Change password",
+    ["Retour"] = "Back", ["✓ Lu"] = "✓ Read", ["Article indisponible hors ligne"] = "Article not available offline", ["KOReader ne sait pas lire ce format"] = "KOReader cannot read this format", ["Couverture en veille"] = "Cover when asleep", ["Changer le mot de passe"] = "Change password",
     ["Lecteur BookHive connecté"] = "BookHive reader connected", ["Lire"] = "Read now", ["Fichier du livre introuvable sur la liseuse"] = "Book file not found on the device", ["Description"] = "Description", ["Avis"] = "Reviews",
     ["Pas dans ta librairie"] = "Not in your library", ["Lu"] = "Read", ["✓ Lu · "] = "✓ Read · ",
     ["Chargement…"] = "Loading…",
@@ -102,7 +100,7 @@ local EN = {
     ["Relance KOReader pour appliquer les changements."] = "Restart KOReader to apply the changes.",
     ["Remettre KOReader comme avant atreader ? Tes livres et ton compte ne sont pas touchés. atreader restera dans le menu Outils de KOReader."] =
         "Put KOReader back as it was before atreader? Your books and your account are not affected. atreader will stay in KOReader's Tools menu.",
-    ["Ajoute ton compte pour voir tes livres ›"] = "Add your account to see your books ›", ["Aucun livre. Touche ici pour actualiser."] = "No books. Tap here to refresh.",
+    ["Aucun livre. Touche ici pour actualiser."] = "No books. Tap here to refresh.",
     ["atreader a rencontré une erreur et s'est fermé. Détails dans crash.log."] = "atreader hit an error and closed. Details in crash.log.",
     ["Derniers ajouts"] = "Recently added", ["Rien de nouveau à lire."] = "Nothing new to read.", ["Aucun livre commencé."] = "No book started yet.",
     ["Copie des livres sur la liseuse, ils apparaîtront ici."] = "Copy books to the device, they will show up here.",
@@ -121,7 +119,7 @@ local EN = {
     -- pages de réglages
     ["Réseau"] = "Network", ["Lecture"] = "Reading", ["Langue et heure"] = "Language and time", ["Wi-Fi activé"] = "Wi-Fi on",
     ["Wi-Fi coupé"] = "Wi-Fi off", ["Mode clair"] = "Light mode", ["Redémarrer, infos"] = "Restart, info", ["Adresse IP"] = "IP address",
-    ["Choisir ›"] = "Choose ›", ["Non connecté ›"] = "Not connected ›", ["Tester la connexion"] = "Test the connection",
+    ["Tester la connexion"] = "Test the connection",
     ["Test de la connexion…"] = "Testing the connection…", ["Internet fonctionne."] = "Internet is working.",
     ["Internet fonctionne, mais la connexion est lente."] = "Internet is working, but the connection is slow.",
     ["Wi-Fi actif, mais pas d'accès à Internet."] = "Wi-Fi is on, but there is no Internet access.", ["Le Wi-Fi est coupé."] = "Wi-Fi is off.",
@@ -133,13 +131,11 @@ local EN = {
     ["Batterie"] = "Battery", ["en charge"] = "charging",
     ["Espace libre"] = "Free space", ["Version de KOReader"] = "KOReader version",
     -- réglages de la liseuse
-    ["Liseuse"] = "Device", ["Activé"] = "On", ["Télécharger un livre"] = "Download a book", ["Comptes"] = "Accounts",
+    ["Liseuse"] = "Device", ["Télécharger un livre"] = "Download a book", ["Comptes"] = "Accounts",
     ["Système"] = "System", ["Redémarrer ou éteindre"] = "Restart or power off", ["Redémarrer la liseuse"] = "Restart the device",
     ["Éteindre"] = "Power off", ["Relancer KOReader (rapide)"] = "Restart KOReader (quick)", ["Retourner à la Kindle"] = "Back to the Kindle", ["Mode avancé"] = "Advanced mode",
     ["Affiche les menus d'origine de KOReader et quelques réglages techniques."] = "Shows KOReader's own menus and a few technical settings.",
     ["Menu de KOReader"] = "KOReader menu", ["Accès à distance (SSH)"] = "Remote access (SSH)",
-    ["Changer de réseau"] = "Change network", ["Couper le Wi-Fi"] = "Turn Wi-Fi off",
-    ["Prototype : ouvrir"] = "Prototype: open",
 }
 
 function I18N.set(lang)

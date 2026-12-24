@@ -7,7 +7,7 @@ local tr = require("shelfui/i18n").tr
 
 local Data = { is_sample = true }
 
--- Cache écrit par shelfui_sync/sync.py (sur le Mac) : <koreader>/shelfui/cache.lua + covers/.
+-- Cache écrit par sync.lua : <koreader>/shelfui/cache.lua + covers/.
 local cache_dir
 do
     local ok, DataStorage = pcall(require, "datastorage")
@@ -71,7 +71,7 @@ end
 
 Data._relative = relative
 
-local sample_books, sample_activity, sample_articles
+local sample_books, sample_activity
 -- Les données d'exemple ne servent qu'aux tests : sur une liseuse, une liste vide reste vide.
 local on_device = pcall(require, "datastorage")
 
